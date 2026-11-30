@@ -15,6 +15,7 @@ from sqlalchemy import ColumnElement, and_, exists, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from app.connectors.models import Connection, RawObject, SyncRun, SyncSchedule, SyncStream
+from app.connectors.routes import FILE_ONLY
 from app.db import get_session
 from app.workspaces.routes import CurrentWorkspace, current_workspace
 
@@ -113,6 +114,7 @@ class ConnectionSummary(BaseModel):
     display_name: str
     state: str
     state_reason: str | None
+    file_only: bool  # no API access: data comes only from uploaded report files
     datasets: int
     stale_datasets: int
     failed_runs_awaiting_action: int
@@ -259,7 +261,8 @@ def summarize(session: Session, conn: Connection, datasets: list[DatasetHealth])
     published = [d.last_publish_at for d in datasets if d.last_publish_at]
     return ConnectionSummary(
         id=conn.id, provider=conn.provider, account_ref=conn.account_ref, display_name=conn.display_name,
-        state=conn.state, state_reason=conn.state_reason, datasets=len(datasets),
+        state=conn.state, state_reason=conn.state_reason, file_only=conn.provider in FILE_ONLY,
+        datasets=len(datasets),
         stale_datasets=sum(1 for d in datasets if d.freshness in ("stale", "never_synced")),
         failed_runs_awaiting_action=failed, last_publish_at=max(published) if published else None,
     )

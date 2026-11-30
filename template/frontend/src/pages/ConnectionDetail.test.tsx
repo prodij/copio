@@ -10,7 +10,7 @@ const minsAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 
 const connection = {
   id: "c1", provider: "synthetic", account_ref: "acct-1", display_name: "Demo shop", state: "healthy",
-  state_reason: null, datasets: 1, stale_datasets: 1, failed_runs_awaiting_action: 1, last_publish_at: minsAgo(180),
+  state_reason: null, file_only: false, datasets: 1, stale_datasets: 1, failed_runs_awaiting_action: 1, last_publish_at: minsAgo(180),
 };
 
 const brief = { id: "r-ok", kind: "incremental", trigger: "schedule", status: "succeeded", stage: "published",
@@ -215,4 +215,68 @@ it("shows the API's refusal next to the controls", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Pause syncing" }));
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Only the workspace owner can do that");
+});
+
+const importPath = "/sync/connections/c1/datasets/orders/imports";
+
+it("uploads a report file with the days it covers and never its name", async () => {
+  const spy = mockFetch({
+    ...health(), "GET /sync/runs": { status: 200, body: [] },
+    [`POST ${importPath}`]: { status: 202, body: run({ id: "r-imp", kind: "import", trigger: "manual", status: "queued" }) },
+  });
+  renderPage();
+  const form = (await screen.findByRole("heading", { name: "Import a report file" })).closest("section")!;
+  fireEvent.click(within(form).getByRole("button", { name: "Import file" }));
+  expect(within(form).getByRole("alert")).toHaveTextContent("Choose the first and last day");
+  expect(posts(spy)).toEqual([]);
+
+  const file = new File(["key,version,deleted\nk1,1,\n"], "private-name.csv", { type: "text/csv" });
+  fireEvent.change(form.querySelector('input[name="start"]')!, { target: { value: "2026-11-01" } });
+  fireEvent.change(form.querySelector('input[name="end"]')!, { target: { value: "2026-11-02" } });
+  fireEvent.change(form.querySelector('input[name="file"]')!, { target: { files: [file] } });
+  fireEvent.click(within(form).getByRole("button", { name: "Import file" }));
+
+  expect(await screen.findByRole("status")).toHaveTextContent("File queued for import into orders");
+  const req = spy.mock.calls.map(([input]) => input as Request).find((r) => r.method === "POST")!;
+  const url = new URL(req.url);
+  expect(url.pathname).toBe(importPath);
+  expect(["start", "end", "ext"].map((k) => url.searchParams.get(k))).toEqual(["2026-11-01", "2026-11-02", "csv"]);
+  expect(req.headers.get("content-type")).toBe("application/octet-stream");
+  expect(await req.text()).toBe("key,version,deleted\nk1,1,\n");
+  expect(req.url).not.toContain("private-name");
+});
+
+it("refuses a file type it can't import before sending anything", async () => {
+  const spy = mockFetch({ ...health(), "GET /sync/runs": { status: 200, body: [] } });
+  renderPage();
+  const form = (await screen.findByRole("heading", { name: "Import a report file" })).closest("section")!;
+  fireEvent.change(form.querySelector('input[name="start"]')!, { target: { value: "2026-11-01" } });
+  fireEvent.change(form.querySelector('input[name="end"]')!, { target: { value: "2026-11-01" } });
+  fireEvent.change(form.querySelector('input[name="file"]')!, { target: { files: [new File(["x"], "report.xlsx")] } });
+  fireEvent.click(within(form).getByRole("button", { name: "Import file" }));
+  expect(within(form).getByRole("alert")).toHaveTextContent("The file must be csv, tsv, txt, json.");
+  expect(posts(spy)).toEqual([]);
+});
+
+it("a file-only connection has no Refresh now", async () => {
+  mockFetch({ ...health({ file_only: true, provider: "synthetic_file" }), "GET /sync/runs": { status: 200, body: [] } });
+  renderPage();
+  const row = (await screen.findByText("orders", { selector: "td" })).closest("tr")!;
+  expect(within(row).queryByRole("button", { name: "Refresh now" })).not.toBeInTheDocument();
+  expect(within(row).getByText("From files")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Import a report file" })).toBeInTheDocument();
+});
+
+it("a disconnected file-only connection offers no Reconnect", async () => {
+  mockFetch({ ...health({ file_only: true, provider: "synthetic_file", state: "disconnected" }), "GET /sync/runs": { status: 200, body: [] } });
+  renderPage();
+  await screen.findByText("orders", { selector: "td" });
+  expect(screen.queryByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
+});
+
+it("a disconnected connection takes no imports", async () => {
+  mockFetch({ ...health({ state: "disconnected" }), "GET /sync/runs": { status: 200, body: [] } });
+  renderPage();
+  await screen.findByText("orders", { selector: "td" });
+  expect(screen.queryByRole("heading", { name: "Import a report file" })).not.toBeInTheDocument();
 });

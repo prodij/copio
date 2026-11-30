@@ -35,6 +35,7 @@ class RunKind(enum.StrEnum):
     BACKFILL = "backfill"
     REPORT = "report"  # asynchronous report lifecycle (request, poll, download)
     REPLAY = "replay"  # re-process stored raw objects; never calls the provider
+    IMPORT = "import"  # a file someone uploaded (a report downloaded from the provider); never calls it
 
 
 class Trigger(enum.StrEnum):
@@ -171,11 +172,14 @@ class RunSpec:
     trigger: Trigger
     window: Window
     connector_version: str
+    content_ref: str | None = None  # imports: the file's sha256, so a corrected file is a new run
 
     def dedupe_key(self) -> str:
-        """Two triggers for the same unit of work produce one run."""
-        return (f"{self.connection_id}:{self.dataset}:{self.kind}:"
-                f"{self.window.start.isoformat()}:{self.window.end.isoformat()}")
+        """Two triggers for the same unit of work produce one run. The same file uploaded twice for the
+        same window is the same unit of work; a different file is not."""
+        key = (f"{self.connection_id}:{self.dataset}:{self.kind}:"
+               f"{self.window.start.isoformat()}:{self.window.end.isoformat()}")
+        return key if self.content_ref is None else f"{key}:{self.content_ref}"
 
 
 @dataclass(frozen=True)
@@ -256,6 +260,35 @@ class ReportProvider(Protocol):
     def report_status(self, cred: Credential, report_id: str) -> ReportStatus: ...
     def download(self, cred: Credential, document_ref: str) -> Page: ...
     def parse_page(self, dataset: str, raw: bytes) -> Page: ...
+
+
+@runtime_checkable
+class FileImporter(Protocol):
+    """Optional connector capability: read a report file someone downloaded from the provider and
+    uploaded. Report files and API responses differ in shape, so this is separate from `parse_page`.
+    Raises PermanentError if the file is not this dataset in a format this version reads."""
+
+    name: str
+    version: str
+
+    def parse_file(self, dataset: str, raw: bytes, ext: str) -> Page: ...
+
+
+@dataclass(frozen=True)
+class StagedFile:
+    """An uploaded file waiting for its import run, as the backend stored it."""
+
+    body: bytes
+    ext: str
+    sha256: str
+
+
+class ImportStaging(Protocol):
+    """Uploaded files between the upload request and the runner's save_raw. The backend writes them;
+    the runner reads one, stores it as the run's raw object, then discards it."""
+
+    def get(self, run_id: uuid.UUID) -> StagedFile | None: ...
+    def discard(self, run_id: uuid.UUID) -> None: ...
 
 
 @runtime_checkable

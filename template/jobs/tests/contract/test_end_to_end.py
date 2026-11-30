@@ -125,3 +125,61 @@ def test_a_scheduled_sync_end_to_end(db: Engine, pg_url: str, two_workspaces: tu
         assert TOKEN not in json.dumps([dict(e._mapping) for e in events], default=str)
     finally:
         unregister_provider(PROVIDER)
+
+
+def test_an_uploaded_file_end_to_end(db: Engine, pg_url: str, two_workspaces: tuple[str, str], s3: object,
+                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file-only connection (no credential at all), an upload staged the way the backend's route does
+    it, then the dispatcher, a worker, and the runner with providers loaded from SYNC_PROVIDERS."""
+    import hashlib
+
+    from jobs.sync.imports import PgImportStaging
+    from jobs.sync.testing import csv_file
+
+    for name, value in {"DATABASE_URL": pg_url, "RAW_BUCKET": BUCKET, "AWS_DEFAULT_REGION": "us-east-1",
+                        "CONNECTOR_LOCAL_KEK": base64.b64encode(os.urandom(32)).decode(),
+                        "SYNC_PROVIDERS": "jobs.sync.testing.files:register"}.items():
+        monkeypatch.setenv(name, value)
+    for name in ("S3_ENDPOINT_URL", "APP_ENV", "CONNECTOR_KMS_KEY_ID"):
+        monkeypatch.delenv(name, raising=False)
+
+    workspace_id = uuid.UUID(two_workspaces[0])
+    connection_id, run_id = uuid.uuid4(), uuid.uuid4()
+    body = csv_file([{"key": "ord-1", "version": "2026-11-01T10:00:00Z", "amount": "20.00"}])
+    sha = hashlib.sha256(body).hexdigest()
+    start, end = datetime(2026, 11, 1, tzinfo=UTC), datetime(2026, 11, 2, tzinfo=UTC)
+    with db.begin() as conn:
+        conn.execute(text(
+            "insert into connections (id, workspace_id, provider, account_ref, display_name)"
+            " values (:id, :ws, 'synthetic_file', 'seller-e2e', 'Reports by hand')"),
+            {"id": connection_id, "ws": workspace_id})
+        conn.execute(text(
+            "insert into sync_runs (id, workspace_id, connection_id, dataset, kind, trigger, window_start,"
+            " window_end, connector_version, dedupe_key, status)"
+            " values (:id, :ws, :c, 'orders', 'import', 'manual', :s, :e, 'unknown', :k, 'queued')"),
+            {"id": run_id, "ws": workspace_id, "c": connection_id, "s": start, "e": end,
+             "k": f"{connection_id}:orders:import:{start.isoformat()}:{end.isoformat()}:{sha}"})
+    PgImportStaging(db).stage(run_id, workspace_id, body, "csv", sha)
+
+    try:
+        engine = ProcrastinateEngine(pg_url, executor=build_executor(), db=db)
+        assert Dispatcher(engine).drain() == 1
+        engine.run_worker(queues=["sync", "backfill"], until_idle=True)
+
+        run = PgLedger(db).get_run(run_id)
+        assert run is not None and run.status is RunStatus.SUCCEEDED, run
+        with db.connect() as conn:
+            record = conn.execute(text("select data from synced_records where connection_id = :c"),
+                                  {"c": connection_id}).one()
+            stream = conn.execute(text("select covered_from, covered_to from sync_streams"
+                                       " where connection_id = :c"), {"c": connection_id}).one()
+            staged = conn.execute(text("select count(*) from import_files")).scalar_one()
+            [raw] = conn.execute(text("select storage_key, sha256 from raw_objects where run_id = :r"),
+                                 {"r": run_id}).all()
+        assert record.data["amount"] == "20.00"
+        assert (stream.covered_from, stream.covered_to) == (start, end)
+        assert staged == 0
+        assert raw.sha256 == sha
+        assert s3.get_object(Bucket=BUCKET, Key=raw.storage_key)["Body"].read() == body  # type: ignore[attr-defined]
+    finally:
+        unregister_provider("synthetic_file")

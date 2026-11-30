@@ -152,3 +152,18 @@ class SyncedRecord(Base):
     run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("sync_runs.id"))
     raw_object_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("raw_objects.id"))
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class ImportFile(Base):
+    """An uploaded report file waiting for its import run (migration 0005). The runner moves it to raw
+    storage and deletes this row. Only the bytes, their hash, size and extension: never the filename."""
+
+    __tablename__ = "import_files"
+
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("sync_runs.id", ondelete="CASCADE"), primary_key=True)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id"))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(BigInteger)
+    ext: Mapped[str] = mapped_column(String(8))
+    body: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
