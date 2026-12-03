@@ -5,6 +5,7 @@ import hashlib
 import uuid
 from collections.abc import Iterator
 from datetime import timedelta
+from types import SimpleNamespace
 
 import boto3
 import pytest
@@ -12,7 +13,15 @@ from contract.harness import DAY, START, Harness, memory_harness
 from moto import mock_aws
 
 from jobs.sync.contract import ConnectionState, RunKind, RunStatus, Window
-from jobs.sync.runner import ExecutorMisconfigured, Outcome, _safe_ref, deps_from_env, execute
+from jobs.sync.runner import (
+    ExecutorMisconfigured,
+    NoVaultCredentials,
+    Outcome,
+    _safe_ref,
+    build_executor,
+    deps_from_env,
+    execute,
+)
 from jobs.sync.testing import Fault, FaultPlan, FaultRule
 
 
@@ -128,12 +137,36 @@ def test_a_missing_piece_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
            "SYNC_CREDENTIALS": "contract.fakes:MemoryCredentialStore"}
     with pytest.raises(ExecutorMisconfigured, match=r"audit \(jobs\.sync\.nowhere:PgAuditSink"):
         deps_from_env(env)
-    env["SYNC_AUDIT"] = "contract.fakes:MemoryAudit"
+    del env["SYNC_AUDIT"], env["SYNC_CREDENTIALS"]  # the defaults; nothing connects until a run
+    deps = deps_from_env(env)  # no vault: imports still run, anything needing a credential is refused
+    assert isinstance(deps.credentials, NoVaultCredentials)
     with pytest.raises(ExecutorMisconfigured, match="CONNECTOR_LOCAL_KEK"):
-        deps_from_env(env)
+        deps.credentials.get(uuid.uuid4())
     env["SYNC_PROVIDERS"] = "jobs.sync.nowhere"
     with pytest.raises(ExecutorMisconfigured, match=r"SYNC_PROVIDERS names jobs\.sync\.nowhere"):
         deps_from_env(env)
+
+
+@pytest.mark.parametrize(("kind", "runs"), [(RunKind.INCREMENTAL, False), (RunKind.REPORT, False),
+                                            (RunKind.IMPORT, True), (RunKind.REPLAY, True)])
+def test_without_a_vault_only_runs_needing_no_credential_are_claimed(
+        monkeypatch: pytest.MonkeyPatch, kind: RunKind, runs: bool) -> None:
+    from jobs.sync import runner
+
+    run = SimpleNamespace(spec=SimpleNamespace(kind=kind))
+    deps = SimpleNamespace(credentials=NoVaultCredentials("set CONNECTOR_KMS_KEY_ID, or CONNECTOR_LOCAL_KEK"),
+                           ledger=SimpleNamespace(get_run=lambda _id: run))
+    executed: list[uuid.UUID] = []
+    monkeypatch.setattr(runner, "deps_from_env", lambda _env: deps)
+    monkeypatch.setattr(runner, "execute", lambda run_id, _deps: executed.append(run_id))
+    run_id = uuid.uuid4()
+    if runs:
+        build_executor()(run_id)
+        assert executed == [run_id]
+    else:
+        with pytest.raises(ExecutorMisconfigured, match="CONNECTOR_LOCAL_KEK"):
+            build_executor()(run_id)
+        assert executed == []  # refused before the claim, so no lease is left behind
 
 
 def test_misconfiguration_never_echoes_secrets() -> None:

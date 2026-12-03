@@ -9,12 +9,13 @@ full run row, and seeding credentials.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import random
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Protocol
@@ -36,6 +37,7 @@ from jobs.sync.testing import (
     SYNTHETIC_WORKSPACES,
     SyntheticAccount,
     SyntheticFeed,
+    SyntheticFileImporter,
     SyntheticReportProvider,
     SyntheticWorld,
 )
@@ -50,6 +52,7 @@ from .fakes import (
     MemoryConnections,
     MemoryCredentialStore,
     MemoryEngine,
+    MemoryImportStaging,
     MemoryLedger,
 )
 
@@ -285,6 +288,8 @@ class Harness:
     backend: Backend
     a: SyntheticAccount
     b: SyntheticAccount
+    imports: Any
+    files: SyntheticFileImporter = field(default_factory=SyntheticFileImporter)
     engine: MemoryEngine = field(init=False)
     seed: int = 7
 
@@ -300,6 +305,8 @@ class Harness:
     # --- wiring ----------------------------------------------------------------------------------
 
     def provider_for(self, spec: RunSpec) -> AnyProvider:
+        if spec.kind is RunKind.IMPORT:
+            return self.files
         return self.report if spec.kind is RunKind.REPORT else self.feed
 
     def deps(self, owner: str = "worker-1", providers: Callable[[RunSpec], AnyProvider] | None = None,
@@ -307,7 +314,7 @@ class Harness:
         return RunnerDeps(ledger=self.kill, credentials=self.credentials, raw_store=self.raw_store,
                           providers=providers or self.provider_for, budgets=self.budgets,
                           audit=self.audit, connection_state=self.connections.get, clock=self.clock,
-                          owner=owner, policy=policy(), rng=self._rng)
+                          owner=owner, policy=policy(), rng=self._rng, imports=self.imports)
 
     # --- driving ---------------------------------------------------------------------------------
 
@@ -325,6 +332,19 @@ class Harness:
         run_id, _ = self.ledger.create_run(spec)
         self.engine.enqueue(run_id, queue="backfill" if spec.kind is RunKind.BACKFILL else "sync")
         return run_id
+
+    def upload(self, body: bytes, window: Window, *, account: SyntheticAccount | None = None,
+               dataset: str = EVENTS, ext: str = "csv") -> tuple[uuid.UUID, bool]:
+        """What the backend's upload route does: an import run and its staged file, then the dispatcher
+        enqueues. The same bytes for the same window are the same run."""
+        sha = hashlib.sha256(body).hexdigest()
+        spec = replace(self.spec(account, dataset=dataset, kind=RunKind.IMPORT, trigger=Trigger.MANUAL,
+                                 window=window, version=self.files.version), content_ref=sha)
+        run_id, created = self.ledger.create_run(spec)
+        if created:
+            self.imports.stage(run_id, spec.workspace_id, body, ext, sha)
+            self.engine.enqueue(run_id)
+        return run_id, created
 
     def drain(self) -> None:
         self.engine.run_worker(queues=("sync", "backfill"), until_idle=True)
@@ -392,12 +412,13 @@ def memory_harness(s3_client: Any, bucket: str) -> Harness:
                    connections=connections, audit=audit, budgets=RecordingBudgets(MemoryBudgets()),
                    raw_store=RawStore(bucket, s3_client), world=world, feed=SyntheticFeed(world),
                    report=SyntheticReportProvider(world), kill=KillSwitch(ledger),
-                   backend=MemoryBackend(ledger, credentials), a=a, b=b)
+                   backend=MemoryBackend(ledger, credentials), a=a, b=b, imports=MemoryImportStaging())
 
 
 def postgres_harness(engine: Engine, workspaces: tuple[str, str], s3_client: Any, bucket: str) -> Harness:
     from jobs.sync.budgets import PgRateBudgets
     from jobs.sync.credentials import LocalKeyWrapper, PgCredentialStore, Vault
+    from jobs.sync.imports import PgImportStaging
     from jobs.sync.ledger import PgLedger
 
     clock = FakeClock(START + 2 * DAY)
@@ -423,4 +444,5 @@ def postgres_harness(engine: Engine, workspaces: tuple[str, str], s3_client: Any
                    connections=PgConnections(engine), audit=PgAudit(engine),
                    budgets=RecordingBudgets(PgRateBudgets(engine)), raw_store=RawStore(bucket, s3_client),
                    world=world, feed=SyntheticFeed(world), report=SyntheticReportProvider(world),
-                   kill=KillSwitch(ledger), backend=backend, a=accounts[0], b=accounts[1])
+                   kill=KillSwitch(ledger), backend=backend, a=accounts[0], b=accounts[1],
+                   imports=PgImportStaging(engine))

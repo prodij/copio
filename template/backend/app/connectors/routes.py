@@ -34,10 +34,12 @@ from app.connectors.vault import Secret, Vault, VaultMisconfigured, get_vault
 from app.db import get_session
 from app.workspaces.routes import CurrentWorkspace, current_workspace
 
-# Providers a connection may be created for. The template ships only the synthetic test provider; a
-# product adds its real adapters here.
-PROVIDERS = ("synthetic",)
-Provider = Literal["synthetic"]
+# Providers a connection may be created for. The template ships only the synthetic test providers; a
+# product adds its real adapters here. A file-only provider has no API access: its connections take no
+# credentials, have no schedules, and get data only from uploaded report files (imports_routes.py).
+PROVIDERS = ("synthetic", "synthetic_file")
+Provider = Literal["synthetic", "synthetic_file"]
+FILE_ONLY = frozenset({"synthetic_file"})
 
 
 class _RedactingRoute(APIRoute):
@@ -79,7 +81,7 @@ class CreateConnection(BaseModel):
     display_name: str = Field(min_length=1, max_length=120)
     scopes: list[str] = Field(default_factory=list, max_length=50)
     config: dict[str, str | int | bool] = Field(default_factory=dict, max_length=50)
-    credentials: CredentialsIn
+    credentials: CredentialsIn | None = None  # required, except for a file-only provider
 
 
 class ReconnectIn(BaseModel):
@@ -140,6 +142,7 @@ class ConnectionOut(BaseModel):
     updated_at: datetime
     has_credential: bool
     credential_expires_at: datetime | None
+    file_only: bool  # no API access: data comes only from uploaded files
     schedules: list[ScheduleOut]
 
 
@@ -148,11 +151,22 @@ class ConnectionOut(BaseModel):
 DATASET = Annotated[str, Path(pattern=r"^[a-z0-9_]{1,64}$")]
 
 
-def _vault() -> Vault:
+def _maybe_vault() -> Vault | VaultMisconfigured:
+    """The vault, or why it can't be built: a file-only connection never needs one."""
     try:
         return get_vault()
-    except VaultMisconfigured as exc:  # the message names variables, never values
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"connector vault: {exc}") from None
+    except VaultMisconfigured as exc:
+        return exc
+
+
+def _require(vault: Vault | VaultMisconfigured) -> Vault:
+    if isinstance(vault, VaultMisconfigured):  # the message names variables, never values
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"connector vault: {vault}")
+    return vault
+
+
+def _vault(vault: Annotated[Vault | VaultMisconfigured, Depends(_maybe_vault)]) -> Vault:
+    return _require(vault)
 
 
 def _owner(current: CurrentWorkspace) -> None:
@@ -180,6 +194,7 @@ def _out(session: Session, conn: Connection) -> ConnectionOut:
         display_name=conn.display_name, state=conn.state, state_reason=conn.state_reason,
         scopes=list(conn.scopes or []), created_at=conn.created_at, updated_at=conn.updated_at,
         has_credential=live, credential_expires_at=cred.expires_at if live and cred else None,
+        file_only=conn.provider in FILE_ONLY,
         schedules=[ScheduleOut(dataset=s.dataset, kind=s.kind, cron=s.cron, timezone=s.timezone,
                                jitter_s=s.jitter_s, overlap=s.overlap, catchup_window_s=s.catchup_window_s,
                                lookback_s=s.lookback_s, paused=s.paused, next_due_at=s.next_due_at)
@@ -238,8 +253,13 @@ def get_connection(connection_id: uuid.UUID, current: Current, session: Db) -> C
 
 @router.post("", status_code=201, response_model=ConnectionOut)
 def create_connection(body: CreateConnection, current: Current, principal: Who, session: Db,
-                      vault: Annotated[Vault, Depends(_vault)]) -> ConnectionOut:
+                      vault: Annotated[Vault | VaultMisconfigured, Depends(_maybe_vault)]) -> ConnectionOut:
     _owner(current)
+    if (body.provider in FILE_ONLY) != (body.credentials is None):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            "A file-only connection takes no credentials"
+                            if body.provider in FILE_ONLY else "Credentials are required for this provider")
+    stored_with = _require(vault) if body.credentials is not None else None  # 503 before anything is written
     duplicate = HTTPException(status.HTTP_409_CONFLICT, "This account is already connected; reconnect it instead")
     if session.scalars(select(Connection.id).where(
             Connection.workspace_id == current.workspace.id, Connection.provider == body.provider,
@@ -254,7 +274,8 @@ def create_connection(body: CreateConnection, current: Current, principal: Who, 
             session.add(conn)
     except IntegrityError:  # lost a race with an identical create (the unique constraint in 0004)
         raise duplicate from None
-    _store_credential(session, vault, conn, body.credentials)
+    if stored_with is not None and body.credentials is not None:
+        _store_credential(session, stored_with, conn, body.credentials)
     _audit(session, current, principal, "connection.create", conn,
            {"provider": conn.provider, "account_ref": conn.account_ref})
     session.commit()
@@ -295,6 +316,8 @@ def reconnect_connection(connection_id: uuid.UUID, body: ReconnectIn, current: C
                          session: Db, vault: Annotated[Vault, Depends(_vault)]) -> ConnectionOut:
     _owner(current)
     conn = _get(session, current, connection_id, for_update=True)
+    if conn.provider in FILE_ONLY:
+        raise HTTPException(status.HTTP_409_CONFLICT, "A file-only connection has no credentials to replace")
     previous = conn.state
     _store_credential(session, vault, conn, body.credentials)
     _set_state(conn, "healthy")
@@ -332,6 +355,8 @@ def upsert_schedule(connection_id: uuid.UUID, dataset: DATASET, body: ScheduleIn
     conn = _get(session, current, connection_id, for_update=True)
     if conn.state == "disconnected":
         raise HTTPException(status.HTTP_409_CONFLICT, "A disconnected connection has no schedules")
+    if conn.provider in FILE_ONLY:
+        raise HTTPException(status.HTTP_409_CONFLICT, "A file-only connection is not fetched on a schedule")
     sched = session.get(SyncSchedule, (conn.id, dataset), with_for_update=True)
     created = sched is None
     if sched is None:

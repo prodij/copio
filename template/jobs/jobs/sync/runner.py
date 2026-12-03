@@ -1,6 +1,6 @@
 """The sync runner: executes one run, given only its id.
 
-    claim → fetch (incremental pages | report lifecycle | replay of stored raw)
+    claim → fetch (incremental pages | report lifecycle | replay of stored raw | uploaded file)
           → store raw (RawStore) → save_raw → publish → checkpoint → … → complete
 
 Every write after `claim` carries the lease; a newer owner turns it into `StaleLease`, and the runner
@@ -38,6 +38,8 @@ from jobs.sync.contract import (
     ConnectionState,
     Credential,
     CredentialStore,
+    FileImporter,
+    ImportStaging,
     Lease,
     Ledger,
     Page,
@@ -98,7 +100,7 @@ class RunnerPolicy:
     snapshot_datasets: frozenset[str] = frozenset()
 
 
-AnyProvider = Provider | ReportProvider
+AnyProvider = Provider | ReportProvider | FileImporter
 
 
 @dataclass
@@ -114,6 +116,7 @@ class RunnerDeps:
     owner: str = "worker"
     policy: RunnerPolicy = field(default_factory=RunnerPolicy)
     rng: random.Random = field(default_factory=random.Random)
+    imports: ImportStaging | None = None  # uploaded files for `import` runs
 
 
 class Outcome(enum.StrEnum):
@@ -208,6 +211,8 @@ class _Execution:
         try:
             if self.spec.kind is RunKind.REPLAY:
                 self.replay(provider)
+            if self.spec.kind is RunKind.IMPORT:
+                self.import_file(provider)
             self.honor_budget()
             cred = self.credential(provider)
             if self.spec.kind is RunKind.REPORT:
@@ -323,7 +328,12 @@ class _Execution:
         for index in range(start, len(raws)):
             raw = raws[index]
             self.keep_alive()
-            page = provider.parse_page(self.spec.dataset, self.load_raw(raw))
+            if source.spec.kind is RunKind.IMPORT:
+                page = self.parse_file(provider, raw)
+            elif isinstance(provider, (Provider, ReportProvider)):
+                page = provider.parse_page(self.spec.dataset, self.load_raw(raw))
+            else:
+                self.fail("provider_mismatch", "this connector only reads uploaded files")
             self.ledger.publish(self.lease, raw.id, page.records)
             self.cp["replay_index"] = index + 1
             self.save_checkpoint(Stage.FETCHING)
@@ -341,9 +351,56 @@ class _Execution:
         self.audit("run.replay", {**detail, "coverage_advanced": True})
         raise _Stop(Outcome.SUCCEEDED)
 
+    # --- uploaded file ---------------------------------------------------------------------------
+
+    def import_file(self, provider: AnyProvider) -> NoReturn:
+        """Store the staged upload as this run's raw object (raw first), discard the staged copy, then
+        parse, publish and complete the window the uploader stated. Never calls the provider. A crash
+        anywhere resumes here: a saved raw object is never stored twice, and publishing is idempotent."""
+        self.may_store_carried_raw = False
+        if not isinstance(provider, FileImporter):
+            self.fail("provider_mismatch", "this connector cannot read uploaded files")
+        staging = self.deps.imports
+        raws = list(self.ledger.raw_objects(self.run.run_id))
+        if not raws:
+            staged = staging.get(self.run.run_id) if staging is not None else None
+            if staged is None:
+                self.fail("import_file_missing", "the uploaded file is no longer staged; upload it again")
+            if hashlib.sha256(staged.body).hexdigest() != staged.sha256:
+                self.fail("raw_corrupt", "the staged file does not match its recorded checksum")
+            self.store_raw(provider.name, staged.body, staged.ext)
+            raws = list(self.ledger.raw_objects(self.run.run_id))
+        if staging is not None:
+            staging.discard(self.run.run_id)
+        self.cp["fetch_complete"] = True  # the file is the whole window; replay may rely on it
+        self.save_checkpoint(Stage.FETCHED)
+        for raw in sorted(raws, key=lambda r: r.page_seq):
+            self.keep_alive()
+            page = self.parse_file(provider, raw)
+            self.cp["snapshot_complete"] = page.complete_snapshot
+            if not raw.processed:
+                result = self.ledger.publish(self.lease, raw.id, page.records)
+                self.cp["accepted"] = int(self.cp.get("accepted", 0)) + result.accepted
+                self.cp["stale_skipped"] = int(self.cp.get("stale_skipped", 0)) + result.stale_skipped
+                self.cp["rejected"] = int(self.cp.get("rejected", 0)) + result.rejected
+            self.save_checkpoint(Stage.FETCHED)
+        self.audit("run.imported", {"connector_version": provider.version, "raw_objects": len(raws),
+                                  "sha256": raws[0].sha256 if raws else None,
+                                  "accepted": int(self.cp.get("accepted", 0))})
+        self.finish()
+
+    def parse_file(self, provider: AnyProvider, raw: RawObjectView) -> Page:
+        if not isinstance(provider, FileImporter):
+            self.fail("provider_mismatch", "this connector cannot read uploaded files")
+        ext = raw.storage_key.rsplit(".", 1)[-1] if "." in raw.storage_key else ""
+        try:
+            return provider.parse_file(self.spec.dataset, self.load_raw(raw), ext)
+        except PermanentError as exc:
+            self.fail("file_unreadable", "the file could not be read as this dataset", exc)
+
     # --- shared steps --------------------------------------------------------------------------
 
-    def recover_backlog(self, provider: AnyProvider) -> None:
+    def recover_backlog(self, provider: Provider | ReportProvider) -> None:
         """Catch up after a worker died mid-page. Raw objects this run saved but never published are
         published now, and raw objects the checkpoint has not moved past (death between publish and
         checkpoint) move it forward, so no page is fetched or recorded twice."""
@@ -505,6 +562,32 @@ class ExecutorMisconfigured(RuntimeError):
     contains a secret."""
 
 
+# Run kinds that never open a credential: an uploaded file, and a re-read of stored raw objects.
+NO_CREDENTIAL_KINDS = frozenset({RunKind.IMPORT, RunKind.REPLAY})
+
+
+class NoVaultCredentials:
+    """The credential store when no vault is configured (a local stack without CONNECTOR_LOCAL_KEK).
+    Import and replay runs never ask for a credential, so they still run; anything that does is refused
+    with what is missing. build_executor refuses those runs before claiming them, so this is a backstop."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+    def get(self, connection_id: uuid.UUID) -> Credential:
+        raise ExecutorMisconfigured(self.reason)
+
+    def rotate(self, cred: Credential, access_token: str, expires_at: datetime | None,
+               extra: Mapping[str, str] | None = None) -> Credential:
+        raise ExecutorMisconfigured(self.reason)
+
+    def refresh(self, cred: Credential, refresher: TokenRefresher) -> Credential:
+        raise ExecutorMisconfigured(self.reason)
+
+    def mark_revoked(self, connection_id: uuid.UUID, reason: str) -> None:
+        raise ExecutorMisconfigured(self.reason)
+
+
 # Each production piece, overridable by an env var naming "module:attribute". Every factory takes the
 # SQLAlchemy engine (the credential store also takes the vault).
 PIECES: dict[str, tuple[str, str]] = {
@@ -592,20 +675,22 @@ def deps_from_env(env: Mapping[str, str]) -> RunnerDeps:
 
     from jobs.handlers.sample_fetch import s3_client
     from jobs.sync.credentials import VaultError, connection_state, vault_from_env
+    from jobs.sync.imports import PgImportStaging
 
-    try:
-        vault = vault_from_env(env)
-    except VaultError as exc:
-        raise ExecutorMisconfigured(str(exc)) from exc  # the vault's messages name settings, not values
     engine = create_engine(env["DATABASE_URL"], pool_pre_ping=True)
+    credentials: CredentialStore
+    try:
+        credentials = store_cls(engine, vault_from_env(env))
+    except VaultError as exc:  # the vault's messages name settings, not values
+        credentials = NoVaultCredentials(str(exc))
     snapshots = frozenset(d.strip() for d in env.get("SYNC_SNAPSHOT_DATASETS", "").split(",") if d.strip())
     return RunnerDeps(
-        ledger=ledger_cls(engine), credentials=store_cls(engine, vault),
+        ledger=ledger_cls(engine), credentials=credentials,
         raw_store=RawStore(env["RAW_BUCKET"], s3_client()), providers=registry_resolver(engine),
         budgets=budgets_cls(engine), audit=audit_cls(engine),
         connection_state=lambda connection_id: connection_state(engine, connection_id),
         owner=f"{socket.gethostname()}:{os.getpid()}"[:128],
-        policy=RunnerPolicy(snapshot_datasets=snapshots))
+        policy=RunnerPolicy(snapshot_datasets=snapshots), imports=PgImportStaging(engine))
 
 
 def build_executor() -> Callable[[uuid.UUID], None]:
@@ -617,6 +702,11 @@ def build_executor() -> Callable[[uuid.UUID], None]:
     def run(run_id: uuid.UUID) -> None:
         if not built:
             built.append(deps_from_env(os.environ))
-        execute(run_id, built[0])
+        deps = built[0]
+        if isinstance(deps.credentials, NoVaultCredentials):  # refuse before the claim, not mid-run
+            run = deps.ledger.get_run(run_id)
+            if run is not None and run.spec.kind not in NO_CREDENTIAL_KINDS:
+                raise ExecutorMisconfigured(deps.credentials.reason)
+        execute(run_id, deps)
 
     return run

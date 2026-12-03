@@ -14,7 +14,7 @@ const quiet = {
 
 const conn = (over: object) => ({
   id: "c1", provider: "synthetic", account_ref: "acct-1", display_name: "Demo shop", state: "healthy",
-  state_reason: null, datasets: 2, stale_datasets: 0, failed_runs_awaiting_action: 0,
+  state_reason: null, file_only: false, datasets: 2, stale_datasets: 0, failed_runs_awaiting_action: 0,
   last_publish_at: new Date(Date.now() - 5 * 60_000).toISOString(), ...over,
 });
 

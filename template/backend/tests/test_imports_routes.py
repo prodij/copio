@@ -1,0 +1,182 @@
+"""Report-file import: the upload stages the file and writes one outbox run and one audit event, in one
+transaction; a refused upload writes none of them. File-only connections take no credentials."""
+import hashlib
+import json
+import uuid
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.audit.models import AuditEvent
+from app.connectors import vault as vault_module
+from app.connectors.imports_routes import import_max_bytes
+from app.connectors.models import Connection, Credential, ImportFile, SyncRun
+from app.workspaces.models import Workspace
+from tests.test_connections import KEK, api, vault  # noqa: F401 - fixtures
+from tests.test_health_routes import make_conn, make_run
+
+FILE = b"key,version,deleted,amount\nord-1,2026-11-01T10:00:00Z,,20.00\n"
+DAYS = {"start": "2026-11-01", "end": "2026-11-02"}
+
+
+def _upload(client: TestClient, headers: dict[str, str], conn: Connection | str, *, body: bytes = FILE,
+            dataset: str = "orders", **params: str) -> Any:
+    cid = conn if isinstance(conn, str) else conn.id
+    return client.post(f"/sync/connections/{cid}/datasets/{dataset}/imports", content=body,
+                       params=DAYS | params,
+                       headers=headers | {"content-type": "application/octet-stream"})
+
+
+def _count(db: Session, model: Any) -> int:
+    return db.scalar(select(func.count()).select_from(model)) or 0
+
+
+def _nothing_written(db: Session) -> None:
+    assert _count(db, SyncRun) == 0 and _count(db, ImportFile) == 0
+    assert db.scalars(select(AuditEvent).where(AuditEvent.action == "run.import")).all() == []
+
+
+def test_an_upload_stages_the_file_and_queues_an_import_run(
+        client: TestClient, db_session: Session, owner_workspace: str, owner_headers: dict[str, str]) -> None:
+    conn = make_conn(db_session, owner_workspace)
+    r = _upload(client, owner_headers, conn, filename="secret-report.csv")
+    assert r.status_code == 202, r.text
+    out = r.json()
+    assert (out["kind"], out["trigger"], out["status"]) == ("import", "manual", "queued")
+    assert out["window_start"].startswith("2026-11-01T00:00:00")
+    assert out["window_end"].startswith("2026-11-03T00:00:00")  # the end day is included
+
+    run = db_session.get(SyncRun, uuid.UUID(out["id"]))
+    assert run is not None and run.enqueued_at is None
+    staged = db_session.get(ImportFile, run.id)
+    sha = hashlib.sha256(FILE).hexdigest()
+    assert staged is not None and (staged.body, staged.sha256, staged.size, staged.ext) == (FILE, sha, len(FILE), "csv")
+    assert run.dedupe_key.endswith(f":{sha}")
+
+    [event] = db_session.scalars(select(AuditEvent).where(AuditEvent.action == "run.import")).all()
+    assert event.target_id == str(run.id)
+    assert event.detail["sha256"] == sha and event.detail["size"] == str(len(FILE))
+    stored = json.dumps(event.detail) + r.text
+    assert "secret-report" not in stored and "ord-1" not in stored
+
+
+def test_the_same_file_for_the_same_days_is_refused(
+        client: TestClient, db_session: Session, owner_workspace: str, owner_headers: dict[str, str]) -> None:
+    conn = make_conn(db_session, owner_workspace)
+    assert _upload(client, owner_headers, conn).status_code == 202
+    again = _upload(client, owner_headers, conn)
+    assert again.status_code == 409
+    assert _count(db_session, SyncRun) == 1 and _count(db_session, ImportFile) == 1
+    assert _upload(client, owner_headers, conn, body=FILE + b"ord-2,2026-11-01T11:00:00Z,,1\n").status_code == 202
+    assert _upload(client, owner_headers, conn, start="2026-11-02").status_code == 202
+
+
+@pytest.mark.parametrize(("params", "body", "code"), [
+    ({"start": "2026-11-03", "end": "2026-11-01"}, FILE, 422),  # end before start
+    ({"start": "2025-01-01", "end": "2026-11-01"}, FILE, 422),  # longer than a year
+    ({"ext": "exe"}, FILE, 422),
+    ({}, b"", 422),  # empty
+    ({}, b"x" * 101, 413),  # over the cap (100 bytes in this test)
+])
+def test_refused_uploads_write_nothing(client: TestClient, db_session: Session, owner_workspace: str,
+                                       owner_headers: dict[str, str], params: dict[str, str], body: bytes,
+                                       code: int) -> None:
+    client.app.dependency_overrides[import_max_bytes] = lambda: 100  # type: ignore[attr-defined]
+    conn = make_conn(db_session, owner_workspace)
+    r = _upload(client, owner_headers, conn, body=body, **params)
+    assert r.status_code == code, r.text
+    _nothing_written(db_session)
+
+
+def test_a_disconnected_connection_refuses_uploads(
+        client: TestClient, db_session: Session, owner_workspace: str, owner_headers: dict[str, str]) -> None:
+    conn = make_conn(db_session, owner_workspace, state="disconnected")
+    assert _upload(client, owner_headers, conn).status_code == 409
+    _nothing_written(db_session)
+
+
+def test_another_workspaces_connection_is_not_found(
+        client: TestClient, db_session: Session, owner_headers: dict[str, str]) -> None:
+    other = Workspace(name="Other", owner_user_id="u-other", zitadel_org_id="org-other", status="ready")
+    db_session.add(other)
+    db_session.flush()
+    conn = make_conn(db_session, other.id)
+    assert _upload(client, owner_headers, conn).status_code == 404
+    assert _upload(client, owner_headers, str(uuid.uuid4())).status_code == 404
+    _nothing_written(db_session)
+
+
+def test_an_import_run_cannot_be_retried(
+        client: TestClient, db_session: Session, owner_workspace: str, owner_headers: dict[str, str]) -> None:
+    conn = make_conn(db_session, owner_workspace)
+    failed = make_run(db_session, conn, status="failed", kind="import", trigger="manual",
+                      error_code="file_unreadable")
+    r = client.post(f"/sync/runs/{failed.id}/retry", headers=owner_headers)
+    assert r.status_code == 409 and "upload the file again" in r.json()["detail"]
+
+
+# ---- file-only connections
+
+
+def _file_only(api: TestClient, headers: dict[str, str]) -> dict[str, Any]:  # noqa: F811
+    r = api.post("/connections", headers=headers, json={
+        "provider": "synthetic_file", "account_ref": "seller-1", "display_name": "Reports by hand"})
+    assert r.status_code == 201, r.text
+    return dict(r.json())
+
+
+def test_a_file_only_connection_needs_no_credentials(
+        api: TestClient, db_session: Session, owner_headers: dict[str, str]) -> None:  # noqa: F811
+    out = _file_only(api, owner_headers)
+    assert out["file_only"] is True and out["has_credential"] is False and out["state"] == "healthy"
+    assert db_session.get(Credential, uuid.UUID(out["id"])) is None
+    r = _upload(api, owner_headers, out["id"])
+    assert r.status_code == 202, r.text
+
+
+def test_a_file_only_connection_refuses_credentials_schedules_and_refresh(
+        api: TestClient, db_session: Session, owner_headers: dict[str, str]) -> None:  # noqa: F811
+    r = api.post("/connections", headers=owner_headers, json={
+        "provider": "synthetic_file", "account_ref": "seller-2", "display_name": "x",
+        "credentials": {"access_token": "synthetic-token"}})
+    assert r.status_code == 422
+    r = api.post("/connections", headers=owner_headers, json={
+        "provider": "synthetic", "account_ref": "acct-9", "display_name": "x"})
+    assert r.status_code == 422 and "required" in r.text
+
+    cid = _file_only(api, owner_headers)["id"]
+    assert api.post(f"/connections/{cid}/reconnect", headers=owner_headers,
+                    json={"credentials": {"access_token": "synthetic-token"}}).status_code == 409
+    assert api.put(f"/connections/{cid}/schedules/orders", headers=owner_headers,
+                   json={"cron": "0 * * * *"}).status_code == 409
+    assert api.post(f"/sync/connections/{cid}/datasets/orders/refresh", headers=owner_headers).status_code == 409
+
+
+def test_an_api_connection_reports_it_is_not_file_only(
+        api: TestClient, owner_headers: dict[str, str]) -> None:  # noqa: F811
+    r = api.post("/connections", headers=owner_headers, json={
+        "provider": "synthetic", "account_ref": "acct-1", "display_name": "x",
+        "credentials": {"access_token": "synthetic-token"}})
+    assert r.status_code == 201 and r.json()["file_only"] is False
+
+
+def test_a_file_only_connection_needs_no_vault(client: TestClient, owner_headers: dict[str, str],
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stack with no connector key can still take reports by hand; an API connection still gets the 503."""
+    vault_module._cached_vault.cache_clear()
+    monkeypatch.setenv("CONNECTOR_LOCAL_KEK", KEK)
+    monkeypatch.setenv("APP_ENV", "production")  # a local key outside local: misconfigured
+    monkeypatch.delenv("CONNECTOR_KMS_KEY_ID", raising=False)
+    try:
+        r = client.post("/connections", headers=owner_headers, json={
+            "provider": "synthetic_file", "account_ref": "seller-3", "display_name": "x"})
+        assert r.status_code == 201, r.text
+        r = client.post("/connections", headers=owner_headers, json={
+            "provider": "synthetic", "account_ref": "acct-3", "display_name": "x",
+            "credentials": {"access_token": "synthetic-token"}})
+        assert r.status_code == 503 and KEK not in r.text
+    finally:
+        vault_module._cached_vault.cache_clear()

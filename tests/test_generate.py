@@ -85,6 +85,13 @@ def test_template_env_example_is_not_hidden_by_the_templates_own_gitignore() -> 
     assert result.returncode == 1, result.stdout  # 1: not ignored
 
 
+def test_only_the_local_stack_registers_the_synthetic_file_connector(product_dir: pathlib.Path) -> None:
+    """Uploaded test files can be tried locally; production loads only the product's own connectors."""
+    local = yaml.safe_load((product_dir / "docker-compose.yml").read_text())
+    assert "jobs.sync.testing.files:register" in local["services"]["jobs"]["environment"]["SYNC_PROVIDERS"]
+    assert "jobs.sync.testing" not in (product_dir / "docker-compose.aws.yml").read_text()
+
+
 def test_jobs_bucket_is_not_named_like_the_key_prefix(product_dir: pathlib.Path) -> None:
     """Keys start `raw/` (spec §7), so a bucket named `raw` would store raw/raw/<source>/..."""
     compose = yaml.safe_load((product_dir / "docker-compose.yml").read_text())

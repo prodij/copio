@@ -20,6 +20,7 @@ from app.auth.deps import require_principal
 from app.auth.principal import Principal
 from app.connectors.health import ACTIVE, get_connection, now
 from app.connectors.models import Connection, RawObject, SyncRun, SyncSchedule, SyncStream
+from app.connectors.routes import FILE_ONLY
 from app.db import get_session
 from app.workspaces.routes import CurrentWorkspace, current_workspace
 
@@ -194,6 +195,8 @@ def refresh_now(connection_id: uuid.UUID, dataset: str, current: Current, sessio
     same queue, leases and rate budgets as a scheduled run."""
     conn = _lock_connection(session, current, connection_id)
     _require_healthy(conn, "refresh")
+    if conn.provider in FILE_ONLY:
+        raise HTTPException(status.HTTP_409_CONFLICT, "A file-only connection is refreshed by importing a file")
     stream = session.get(SyncStream, (conn.id, dataset))
     schedule = session.get(SyncSchedule, (conn.id, dataset))
     if stream is None and schedule is None:
@@ -231,6 +234,9 @@ def retry_run(run_id: uuid.UUID, current: Current, session: Db, actor: Actor) ->
     if failed.status != "failed":
         raise HTTPException(status.HTTP_409_CONFLICT, f"Only a failed run can be retried; this one is {failed.status}")
     _require_healthy(conn, "retry")
+    if failed.kind == "import":
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "An import can't be retried: upload the file again, or replay it after a connector fix")
     run = SyncRun(
         workspace_id=failed.workspace_id, connection_id=failed.connection_id, dataset=failed.dataset,
         kind=failed.kind, trigger="retry", window_start=failed.window_start, window_end=failed.window_end,

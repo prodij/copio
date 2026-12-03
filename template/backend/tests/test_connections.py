@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.audit.models import AuditEvent
 from app.connectors import vault as vault_module
 from app.connectors.models import Connection, Credential, SyncSchedule
-from app.connectors.routes import _vault
+from app.connectors.routes import _maybe_vault
 from app.connectors.vault import Vault, vault_from_env
 from app.workspaces.models import Workspace
 from tests.auth_helpers import AuthHeaders
@@ -33,7 +33,7 @@ def vault() -> Vault:
 @pytest.fixture
 def api(client: TestClient, vault: Vault, caplog: pytest.LogCaptureFixture) -> Iterator[TestClient]:
     """The client with the test vault. Every log line of the test is checked for secrets at the end."""
-    client.app.dependency_overrides[_vault] = lambda: vault  # type: ignore[attr-defined]
+    client.app.dependency_overrides[_maybe_vault] = lambda: vault  # type: ignore[attr-defined]
     caplog.set_level(logging.DEBUG)
     yield client
     for secret in SECRETS:

@@ -283,6 +283,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sync/connections/{connection_id}/datasets/{dataset}/imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import File
+         * @description Queue an import of one report file covering [start, end] (whole UTC days). The same file for the
+         *     same days is the same run (409); a corrected file is a new run, and newer record versions win.
+         */
+        post: operations["import_file_sync_connections__connection_id__datasets__dataset__imports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sync/connections/{connection_id}/datasets/{dataset}/refresh": {
         parameters: {
             query?: never;
@@ -520,6 +541,8 @@ export interface components {
             credential_expires_at: string | null;
             /** Display Name */
             display_name: string;
+            /** File Only */
+            file_only: boolean;
             /** Has Credential */
             has_credential: boolean;
             /** Id */
@@ -550,6 +573,8 @@ export interface components {
             display_name: string;
             /** Failed Runs Awaiting Action */
             failed_runs_awaiting_action: number;
+            /** File Only */
+            file_only: boolean;
             /**
              * Id
              * Format: uuid
@@ -574,14 +599,14 @@ export interface components {
             config?: {
                 [key: string]: string | number | boolean;
             };
-            credentials: components["schemas"]["CredentialsIn"];
+            credentials?: components["schemas"]["CredentialsIn"] | null;
             /** Display Name */
             display_name: string;
             /**
              * Provider
-             * @constant
+             * @enum {string}
              */
-            provider: "synthetic";
+            provider: "synthetic" | "synthetic_file";
             /** Scopes */
             scopes?: string[];
         };
@@ -1539,6 +1564,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectionSummary"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_file_sync_connections__connection_id__datasets__dataset__imports_post: {
+        parameters: {
+            query: {
+                /** @description First day the report covers (UTC) */
+                start: string;
+                /** @description Last day the report covers (UTC), inclusive */
+                end: string;
+                /** @description The file's type */
+                ext?: "csv" | "tsv" | "txt" | "json";
+            };
+            header?: {
+                "x-workspace-id"?: string | null;
+                authorization?: string | null;
+            };
+            path: {
+                connection_id: string;
+                dataset: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunOut"];
                 };
             };
             /** @description Validation Error */

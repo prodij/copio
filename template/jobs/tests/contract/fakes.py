@@ -28,6 +28,7 @@ from jobs.sync.contract import (
     RunStatus,
     RunView,
     Stage,
+    StagedFile,
     StaleLease,
     TokenRefresher,
     Window,
@@ -443,6 +444,22 @@ class MemoryCredentialStore:
         self.audit.events.append(AuditEvent(self.connections.workspace[connection_id], "system",
                                             "credential-store", "connection.auth_revoked", "connection",
                                             str(connection_id), {"reason": reason}))
+
+
+class MemoryImportStaging:
+    """Uploaded files waiting for their import run (the backend stages them in Postgres)."""
+
+    def __init__(self) -> None:
+        self.files: dict[uuid.UUID, StagedFile] = {}
+
+    def get(self, run_id: uuid.UUID) -> StagedFile | None:
+        return self.files.get(run_id)
+
+    def discard(self, run_id: uuid.UUID) -> None:
+        self.files.pop(run_id, None)
+
+    def stage(self, run_id: uuid.UUID, workspace_id: uuid.UUID, body: bytes, ext: str, sha256: str) -> None:
+        self.files[run_id] = StagedFile(body, ext, sha256)
 
 
 class MemoryBudgets:

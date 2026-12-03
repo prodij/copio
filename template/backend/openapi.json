@@ -160,6 +160,10 @@
             "title": "Display Name",
             "type": "string"
           },
+          "file_only": {
+            "title": "File Only",
+            "type": "boolean"
+          },
           "has_credential": {
             "title": "Has Credential",
             "type": "boolean"
@@ -219,6 +223,7 @@
           "updated_at",
           "has_credential",
           "credential_expires_at",
+          "file_only",
           "schedules"
         ],
         "title": "ConnectionOut",
@@ -241,6 +246,10 @@
           "failed_runs_awaiting_action": {
             "title": "Failed Runs Awaiting Action",
             "type": "integer"
+          },
+          "file_only": {
+            "title": "File Only",
+            "type": "boolean"
           },
           "id": {
             "format": "uuid",
@@ -290,6 +299,7 @@
           "display_name",
           "state",
           "state_reason",
+          "file_only",
           "datasets",
           "stale_datasets",
           "failed_runs_awaiting_action",
@@ -325,7 +335,14 @@
             "type": "object"
           },
           "credentials": {
-            "$ref": "#/components/schemas/CredentialsIn"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CredentialsIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "display_name": {
             "maxLength": 120,
@@ -334,7 +351,10 @@
             "type": "string"
           },
           "provider": {
-            "const": "synthetic",
+            "enum": [
+              "synthetic",
+              "synthetic_file"
+            ],
             "title": "Provider",
             "type": "string"
           },
@@ -350,8 +370,7 @@
         "required": [
           "provider",
           "account_ref",
-          "display_name",
-          "credentials"
+          "display_name"
         ],
         "title": "CreateConnection",
         "type": "object"
@@ -2631,6 +2650,145 @@
           }
         },
         "summary": "List Connections",
+        "tags": [
+          "sync"
+        ]
+      }
+    },
+    "/sync/connections/{connection_id}/datasets/{dataset}/imports": {
+      "post": {
+        "description": "Queue an import of one report file covering [start, end] (whole UTC days). The same file for the\nsame days is the same run (409); a corrected file is a new run, and newer record versions win.",
+        "operationId": "import_file_sync_connections__connection_id__datasets__dataset__imports_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Connection Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9_]{1,64}$",
+              "title": "Dataset",
+              "type": "string"
+            }
+          },
+          {
+            "description": "First day the report covers (UTC)",
+            "in": "query",
+            "name": "start",
+            "required": true,
+            "schema": {
+              "description": "First day the report covers (UTC)",
+              "format": "date",
+              "title": "Start",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Last day the report covers (UTC), inclusive",
+            "in": "query",
+            "name": "end",
+            "required": true,
+            "schema": {
+              "description": "Last day the report covers (UTC), inclusive",
+              "format": "date",
+              "title": "End",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The file's type",
+            "in": "query",
+            "name": "ext",
+            "required": false,
+            "schema": {
+              "default": "csv",
+              "description": "The file's type",
+              "enum": [
+                "csv",
+                "tsv",
+                "txt",
+                "json"
+              ],
+              "title": "Ext",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-workspace-id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Workspace-Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Import File",
         "tags": [
           "sync"
         ]
