@@ -373,3 +373,82 @@ def test_dispatcher_requeues_a_run_the_ledger_left_waiting(engine: Procrastinate
     engine.set_executor(lambda rid: None if ledger.claim(rid, "worker-2", 60) else pytest.fail("no claim"))
     engine.run_worker(queues=[SYNC_QUEUE], until_idle=True)
     assert run_row(db, run_id)["status"] == "running"
+
+
+# -- lost jobs: the run's job ended but the run never finished -----------------------------------------
+
+
+def _end_job(db: Engine, run_id: uuid.UUID, how: str) -> None:
+    """End the run's current job the way it can end without finishing the run."""
+    job_id = run_row(db, run_id)["queue_job_id"]
+    with db.begin() as conn:
+        if how == "deleted":  # the worker's nightly cleanup removed it
+            conn.execute(text("delete from procrastinate_jobs where id = :id"), {"id": job_id})
+        else:  # failed: retries used up; succeeded: the runner returned BUSY or stopped early
+            conn.execute(text("update procrastinate_jobs set status = cast(:s as procrastinate_job_status)"
+                              " where id = :id"), {"s": how, "id": job_id})
+
+
+@pytest.mark.parametrize("how", ["failed", "succeeded", "deleted"])
+def test_a_queued_run_whose_job_ended_goes_back_in_the_queue(engine: ProcrastinateEngine, db: Engine,
+                                                             two_workspaces: tuple[str, str], how: str) -> None:
+    ws, _ = two_workspaces
+    run_id = make_run(db, ws, make_connection(db, ws))
+    Dispatcher(engine).dispatch()
+    first = run_row(db, run_id)["queue_job_id"]
+    _end_job(db, run_id, how)
+
+    assert Dispatcher(engine).dispatch().total == 0  # within the grace period: left alone
+    dispatcher = Dispatcher(engine, lost_after_s=0)
+    result = dispatcher.dispatch()
+    assert (result.new, result.resumed, result.recovered) == ([], [], [run_id])
+    row = run_row(db, run_id)
+    assert row["status"] == "queued" and row["queue_job_id"] != first
+    assert [j["status"] for j in jobs(db) if j["id"] == row["queue_job_id"]] == ["todo"]
+    assert dispatcher.dispatch().total == 0  # its new job is todo: not queued twice
+
+
+def test_a_run_whose_job_is_still_live_is_not_recovered(engine: ProcrastinateEngine, db: Engine,
+                                                         two_workspaces: tuple[str, str]) -> None:
+    ws, _ = two_workspaces
+    run_id = make_run(db, ws, make_connection(db, ws))
+    dispatcher = Dispatcher(engine, lost_after_s=0)
+    dispatcher.dispatch()
+    assert dispatcher.dispatch().total == 0  # todo
+    with db.begin() as conn:
+        conn.execute(text("update procrastinate_jobs set status = 'doing'"))
+    assert dispatcher.dispatch().total == 0  # doing
+    assert [j["id"] for j in jobs(db)] == [run_row(db, run_id)["queue_job_id"]]
+
+
+def test_a_running_run_is_recovered_only_after_its_lease_expires(engine: ProcrastinateEngine, db: Engine,
+                                                                  two_workspaces: tuple[str, str]) -> None:
+    """A worker claimed the run, then its job ended (it crashed past every retry). Until the lease
+    expires a new job would only find the stream busy, so the run waits for it."""
+    ws, _ = two_workspaces
+    run_id = make_run(db, ws, make_connection(db, ws))
+    dispatcher = Dispatcher(engine, lost_after_s=0)
+    dispatcher.dispatch()
+    assert PgLedger(db).claim(run_id, "worker-1", 60) is not None
+    _end_job(db, run_id, "failed")
+    assert run_row(db, run_id)["status"] == "running"
+    assert dispatcher.dispatch().total == 0
+
+    with db.begin() as conn:
+        conn.execute(text("update sync_streams set lease_expires_at = now() - interval '1 second'"))
+    assert dispatcher.dispatch().recovered == [run_id]
+
+
+def test_a_recovered_run_finishes_once_the_worker_can_run_it(engine: ProcrastinateEngine, db: Engine,
+                                                              recorder: Recorder,
+                                                              two_workspaces: tuple[str, str]) -> None:
+    """A worker that could not run anything (misconfigured) failed the job; after the fix the same run is
+    picked up again by the dispatcher, with no one touching the database."""
+    ws, _ = two_workspaces
+    run_id = make_run(db, ws, make_connection(db, ws))
+    dispatcher = Dispatcher(engine, lost_after_s=0)
+    dispatcher.dispatch()
+    _end_job(db, run_id, "failed")
+    dispatcher.dispatch()
+    engine.run_worker(queues=[SYNC_QUEUE], until_idle=True)
+    assert recorder.calls == [run_id]
