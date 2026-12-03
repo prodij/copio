@@ -151,11 +151,22 @@ class ConnectionOut(BaseModel):
 DATASET = Annotated[str, Path(pattern=r"^[a-z0-9_]{1,64}$")]
 
 
-def _vault() -> Vault:
+def _maybe_vault() -> Vault | VaultMisconfigured:
+    """The vault, or why it can't be built: a file-only connection never needs one."""
     try:
         return get_vault()
-    except VaultMisconfigured as exc:  # the message names variables, never values
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"connector vault: {exc}") from None
+    except VaultMisconfigured as exc:
+        return exc
+
+
+def _require(vault: Vault | VaultMisconfigured) -> Vault:
+    if isinstance(vault, VaultMisconfigured):  # the message names variables, never values
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, f"connector vault: {vault}")
+    return vault
+
+
+def _vault(vault: Annotated[Vault | VaultMisconfigured, Depends(_maybe_vault)]) -> Vault:
+    return _require(vault)
 
 
 def _owner(current: CurrentWorkspace) -> None:
@@ -242,12 +253,13 @@ def get_connection(connection_id: uuid.UUID, current: Current, session: Db) -> C
 
 @router.post("", status_code=201, response_model=ConnectionOut)
 def create_connection(body: CreateConnection, current: Current, principal: Who, session: Db,
-                      vault: Annotated[Vault, Depends(_vault)]) -> ConnectionOut:
+                      vault: Annotated[Vault | VaultMisconfigured, Depends(_maybe_vault)]) -> ConnectionOut:
     _owner(current)
     if (body.provider in FILE_ONLY) != (body.credentials is None):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                             "A file-only connection takes no credentials"
                             if body.provider in FILE_ONLY else "Credentials are required for this provider")
+    stored_with = _require(vault) if body.credentials is not None else None  # 503 before anything is written
     duplicate = HTTPException(status.HTTP_409_CONFLICT, "This account is already connected; reconnect it instead")
     if session.scalars(select(Connection.id).where(
             Connection.workspace_id == current.workspace.id, Connection.provider == body.provider,
@@ -262,8 +274,8 @@ def create_connection(body: CreateConnection, current: Current, principal: Who, 
             session.add(conn)
     except IntegrityError:  # lost a race with an identical create (the unique constraint in 0004)
         raise duplicate from None
-    if body.credentials is not None:
-        _store_credential(session, vault, conn, body.credentials)
+    if stored_with is not None and body.credentials is not None:
+        _store_credential(session, stored_with, conn, body.credentials)
     _audit(session, current, principal, "connection.create", conn,
            {"provider": conn.provider, "account_ref": conn.account_ref})
     session.commit()

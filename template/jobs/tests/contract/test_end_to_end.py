@@ -129,18 +129,18 @@ def test_a_scheduled_sync_end_to_end(db: Engine, pg_url: str, two_workspaces: tu
 
 def test_an_uploaded_file_end_to_end(db: Engine, pg_url: str, two_workspaces: tuple[str, str], s3: object,
                                      monkeypatch: pytest.MonkeyPatch) -> None:
-    """A file-only connection (no credential at all), an upload staged the way the backend's route does
-    it, then the dispatcher, a worker, and the runner with providers loaded from SYNC_PROVIDERS."""
+    """A file-only connection (no credential at all) on a stack with no connector key, like a fresh local
+    one: an upload staged the way the backend's route does it, then the dispatcher, a worker, and the
+    runner with providers loaded from SYNC_PROVIDERS."""
     import hashlib
 
     from jobs.sync.imports import PgImportStaging
     from jobs.sync.testing import csv_file
 
     for name, value in {"DATABASE_URL": pg_url, "RAW_BUCKET": BUCKET, "AWS_DEFAULT_REGION": "us-east-1",
-                        "CONNECTOR_LOCAL_KEK": base64.b64encode(os.urandom(32)).decode(),
                         "SYNC_PROVIDERS": "jobs.sync.testing.files:register"}.items():
         monkeypatch.setenv(name, value)
-    for name in ("S3_ENDPOINT_URL", "APP_ENV", "CONNECTOR_KMS_KEY_ID"):
+    for name in ("S3_ENDPOINT_URL", "APP_ENV", "CONNECTOR_KMS_KEY_ID", "CONNECTOR_LOCAL_KEK"):
         monkeypatch.delenv(name, raising=False)
 
     workspace_id = uuid.UUID(two_workspaces[0])

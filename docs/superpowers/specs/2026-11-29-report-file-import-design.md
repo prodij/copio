@@ -36,7 +36,10 @@ upload (backend)                                    runner (jobs)
 5. **File-only connections.** A connection for a provider registered as file-only is created without
    credentials, so a seller with no API access can still import. The runner never asks for a
    credential on an import run. The template ships `synthetic_file`, a CSV format
-   (`key,version,deleted,<data columns…>`) for tests and the demo.
+   (`key,version,deleted,<data columns…>`) for tests and the demo. Neither side needs the connector
+   vault for this: with no `CONNECTOR_LOCAL_KEK` (a fresh local stack) a file-only connection is still
+   created, and the worker still runs import and replay runs. It refuses any other run before claiming
+   it, naming the missing setting.
 6. **Limits.** `IMPORT_MAX_BYTES` (default 20 MB); extensions `csv`, `tsv`, `txt`, `json`. The
    filename is never stored or logged: only sha256, size and extension. Parse errors become a fixed
    code (`file_unreadable`) on the run, never file contents.

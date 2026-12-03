@@ -11,10 +11,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.audit.models import AuditEvent
+from app.connectors import vault as vault_module
 from app.connectors.imports_routes import import_max_bytes
 from app.connectors.models import Connection, Credential, ImportFile, SyncRun
 from app.workspaces.models import Workspace
-from tests.test_connections import api, vault  # noqa: F401 - fixtures
+from tests.test_connections import KEK, api, vault  # noqa: F401 - fixtures
 from tests.test_health_routes import make_conn, make_run
 
 FILE = b"key,version,deleted,amount\nord-1,2026-11-01T10:00:00Z,,20.00\n"
@@ -160,3 +161,22 @@ def test_an_api_connection_reports_it_is_not_file_only(
         "provider": "synthetic", "account_ref": "acct-1", "display_name": "x",
         "credentials": {"access_token": "synthetic-token"}})
     assert r.status_code == 201 and r.json()["file_only"] is False
+
+
+def test_a_file_only_connection_needs_no_vault(client: TestClient, owner_headers: dict[str, str],
+                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stack with no connector key can still take reports by hand; an API connection still gets the 503."""
+    vault_module._cached_vault.cache_clear()
+    monkeypatch.setenv("CONNECTOR_LOCAL_KEK", KEK)
+    monkeypatch.setenv("APP_ENV", "production")  # a local key outside local: misconfigured
+    monkeypatch.delenv("CONNECTOR_KMS_KEY_ID", raising=False)
+    try:
+        r = client.post("/connections", headers=owner_headers, json={
+            "provider": "synthetic_file", "account_ref": "seller-3", "display_name": "x"})
+        assert r.status_code == 201, r.text
+        r = client.post("/connections", headers=owner_headers, json={
+            "provider": "synthetic", "account_ref": "acct-3", "display_name": "x",
+            "credentials": {"access_token": "synthetic-token"}})
+        assert r.status_code == 503 and KEK not in r.text
+    finally:
+        vault_module._cached_vault.cache_clear()

@@ -562,6 +562,32 @@ class ExecutorMisconfigured(RuntimeError):
     contains a secret."""
 
 
+# Run kinds that never open a credential: an uploaded file, and a re-read of stored raw objects.
+NO_CREDENTIAL_KINDS = frozenset({RunKind.IMPORT, RunKind.REPLAY})
+
+
+class NoVaultCredentials:
+    """The credential store when no vault is configured (a local stack without CONNECTOR_LOCAL_KEK).
+    Import and replay runs never ask for a credential, so they still run; anything that does is refused
+    with what is missing. build_executor refuses those runs before claiming them, so this is a backstop."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+    def get(self, connection_id: uuid.UUID) -> Credential:
+        raise ExecutorMisconfigured(self.reason)
+
+    def rotate(self, cred: Credential, access_token: str, expires_at: datetime | None,
+               extra: Mapping[str, str] | None = None) -> Credential:
+        raise ExecutorMisconfigured(self.reason)
+
+    def refresh(self, cred: Credential, refresher: TokenRefresher) -> Credential:
+        raise ExecutorMisconfigured(self.reason)
+
+    def mark_revoked(self, connection_id: uuid.UUID, reason: str) -> None:
+        raise ExecutorMisconfigured(self.reason)
+
+
 # Each production piece, overridable by an env var naming "module:attribute". Every factory takes the
 # SQLAlchemy engine (the credential store also takes the vault).
 PIECES: dict[str, tuple[str, str]] = {
@@ -651,14 +677,15 @@ def deps_from_env(env: Mapping[str, str]) -> RunnerDeps:
     from jobs.sync.credentials import VaultError, connection_state, vault_from_env
     from jobs.sync.imports import PgImportStaging
 
-    try:
-        vault = vault_from_env(env)
-    except VaultError as exc:
-        raise ExecutorMisconfigured(str(exc)) from exc  # the vault's messages name settings, not values
     engine = create_engine(env["DATABASE_URL"], pool_pre_ping=True)
+    credentials: CredentialStore
+    try:
+        credentials = store_cls(engine, vault_from_env(env))
+    except VaultError as exc:  # the vault's messages name settings, not values
+        credentials = NoVaultCredentials(str(exc))
     snapshots = frozenset(d.strip() for d in env.get("SYNC_SNAPSHOT_DATASETS", "").split(",") if d.strip())
     return RunnerDeps(
-        ledger=ledger_cls(engine), credentials=store_cls(engine, vault),
+        ledger=ledger_cls(engine), credentials=credentials,
         raw_store=RawStore(env["RAW_BUCKET"], s3_client()), providers=registry_resolver(engine),
         budgets=budgets_cls(engine), audit=audit_cls(engine),
         connection_state=lambda connection_id: connection_state(engine, connection_id),
@@ -675,6 +702,11 @@ def build_executor() -> Callable[[uuid.UUID], None]:
     def run(run_id: uuid.UUID) -> None:
         if not built:
             built.append(deps_from_env(os.environ))
-        execute(run_id, built[0])
+        deps = built[0]
+        if isinstance(deps.credentials, NoVaultCredentials):  # refuse before the claim, not mid-run
+            run = deps.ledger.get_run(run_id)
+            if run is not None and run.spec.kind not in NO_CREDENTIAL_KINDS:
+                raise ExecutorMisconfigured(deps.credentials.reason)
+        execute(run_id, deps)
 
     return run
