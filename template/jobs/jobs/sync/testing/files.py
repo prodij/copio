@@ -32,20 +32,28 @@ class SyntheticFileImporter:
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             raise PermanentError("not utf-8 text") from exc
-        reader = csv.DictReader(io.StringIO(text))
-        header = tuple(reader.fieldnames or ())
-        if header[:3] != REQUIRED:
-            raise PermanentError("missing the key, version, deleted columns")
-        records: list[Record] = []
-        for line, row in enumerate(reader, start=2):
-            if line > MAX_ROWS + 1:
-                raise PermanentError("too many rows")
-            key, version = (row.get("key") or "").strip(), (row.get("version") or "").strip()
-            deleted = (row.get("deleted") or "").strip().lower()
-            if not key or not version or deleted not in ("", "true", "false") or None in row:
-                raise PermanentError(f"row {line} is malformed")
-            data = {k: v for k, v in row.items() if k not in REQUIRED}
-            records.append(Record(key=key, version=version, data=data, deleted=deleted == "true"))
+        try:
+            reader = csv.DictReader(io.StringIO(text), strict=True)
+            header = tuple(reader.fieldnames or ())
+            if header[:3] != REQUIRED or len(header) != len(set(header)):
+                raise PermanentError("missing or duplicate columns")
+            records: list[Record] = []
+            for line, row in enumerate(reader, start=2):
+                if line > MAX_ROWS + 1:
+                    raise PermanentError("too many rows")
+                # DictReader uses a None key for excess cells and None values for missing cells.
+                # An explicit empty cell is valid; an absent cell is a malformed/truncated row.
+                if None in row or any(value is None for value in row.values()):
+                    raise PermanentError(f"row {line} has the wrong number of cells")
+                key, version = (row.get("key") or "").strip(), (row.get("version") or "").strip()
+                deleted = (row.get("deleted") or "").strip().lower()
+                if not key or not version or deleted not in ("", "true", "false"):
+                    raise PermanentError(f"row {line} is malformed")
+                data = {k: v for k, v in row.items() if k not in REQUIRED}
+                records.append(Record(key=key, version=version, data=data, deleted=deleted == "true"))
+        except csv.Error as exc:
+            # Bad quotes and fields over the CSV reader's size limit are input errors, not crashes.
+            raise PermanentError("invalid CSV") from exc
         return Page(records=records, next_cursor=None, raw=raw, raw_ext=ext,
                     complete_snapshot=dataset in SNAPSHOT_DATASETS)
 

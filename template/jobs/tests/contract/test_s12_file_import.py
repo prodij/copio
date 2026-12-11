@@ -8,13 +8,14 @@ Must observe: the same file twice is one run; a corrected file wins by version; 
 save recovers without storing the file twice; an unreadable file fails with a fixed code and no
 coverage; replaying an import re-reads the stored file."""
 
+import csv
 import hashlib
 import json
 
 import pytest
 
 from jobs.sync.contract import RunStatus, Window
-from jobs.sync.runner import execute
+from jobs.sync.runner import Outcome, execute
 from jobs.sync.testing import csv_file
 
 from .harness import DAY, START, Harness, WorkerKilled
@@ -109,6 +110,14 @@ def test_a_crash_before_the_raw_save_keeps_the_staged_file(implementations: Harn
     b"not,a,report\n1,2,3\n",
     b"key,version,deleted,amount\n,2026-11-01,,1\n",
     b"\xff\xfe binary",
+    pytest.param(b"key,version,deleted,amount\na,2026-11-01,," + b"x" * (csv.field_size_limit() + 1),
+                 id="oversized-field"),
+    pytest.param(b"key,version,deleted,amount\na,2026-11-01,\n", id="missing-data-cell"),
+    pytest.param(b"key,version,deleted,amount\na,2026-11-01\n", id="missing-required-cell"),
+    pytest.param(b"key,version,deleted,amount\na,2026-11-01,,1,extra\n", id="extra-cell"),
+    pytest.param(b'key,version,deleted,amount\na,2026-11-01,,"42\n', id="unterminated-quote"),
+    pytest.param(b"key,version,deleted,key\na,2026-11-01,,b\n", id="duplicate-required-header"),
+    pytest.param(b"key,version,deleted,amount,amount\na,2026-11-01,,1,2\n", id="duplicate-data-header"),
 ])
 def test_an_unreadable_file_fails_with_a_fixed_code(implementations: Harness, body: bytes) -> None:
     h = implementations
@@ -121,7 +130,27 @@ def test_an_unreadable_file_fails_with_a_fixed_code(implementations: Harness, bo
     assert "report" not in (row.error_detail or "") and "2026-11-01" not in (row.error_detail or "")
     assert h.coverage() == (None, None)
     assert h.records() == {}
-    assert len(h.ledger.raw_objects(run_id)) == 1  # kept, so a fixed connector can replay it
+    [raw] = h.ledger.raw_objects(run_id)
+    assert not raw.processed and h.raw_store.get(raw.storage_key) == body
+    assert h.imports.get(run_id) is None  # kept in RawStore, so a fixed connector can replay it
+    assert h.run(run_id).attempt == 1 and h.files.call_count == 1
+    # A late queue delivery must not claim or parse this permanently bad file a second time.
+    h.clock.advance(120)
+    assert execute(run_id, h.deps()) is Outcome.NOOP
+    assert h.run(run_id).attempt == 1 and h.files.call_count == 1
+
+
+def test_quoted_multiline_and_empty_cells_remain_valid(implementations: Harness) -> None:
+    h = implementations
+    body = (b'\xef\xbb\xbfkey,version,deleted,amount\r\n'
+            b'live,2026-11-01,false,"a, ""quoted"" value\r\nsecond line"\r\n'
+            b'gone,2026-11-01,true,\r\n')
+    run_id, _ = h.upload(body, WINDOW)
+    h.drain()
+    _ok(h, run_id)
+    records = h.records()
+    assert records["live"].data["amount"] == 'a, "quoted" value\r\nsecond line'
+    assert records["gone"].data["amount"] == "" and records["gone"].deleted
 
 
 def test_an_import_extends_coverage_next_to_fetched_windows(implementations: Harness) -> None:
