@@ -16,7 +16,7 @@ from app.connectors.imports_routes import import_max_bytes
 from app.connectors.models import Connection, Credential, ImportFile, SyncRun
 from app.workspaces.models import Workspace
 from tests.test_connections import KEK, api, vault  # noqa: F401 - fixtures
-from tests.test_health_routes import make_conn, make_run
+from tests.test_health_routes import make_conn, make_raw, make_run
 
 FILE = b"key,version,deleted,amount\nord-1,2026-11-01T10:00:00Z,,20.00\n"
 DAYS = {"start": "2026-11-01", "end": "2026-11-02"}
@@ -78,6 +78,7 @@ def test_the_same_file_for_the_same_days_is_refused(
     ({"start": "2026-11-03", "end": "2026-11-01"}, FILE, 422),  # end before start
     ({"start": "2025-01-01", "end": "2026-11-01"}, FILE, 422),  # longer than a year
     ({"ext": "exe"}, FILE, 422),
+    ({"start": "9999-12-31", "end": "9999-12-31"}, FILE, 422),
     ({}, b"", 422),  # empty
     ({}, b"x" * 101, 413),  # over the cap (100 bytes in this test)
 ])
@@ -109,13 +110,13 @@ def test_another_workspaces_connection_is_not_found(
     _nothing_written(db_session)
 
 
-def test_an_import_run_cannot_be_retried(
+def test_an_import_without_a_recoverable_source_cannot_be_retried(
         client: TestClient, db_session: Session, owner_workspace: str, owner_headers: dict[str, str]) -> None:
     conn = make_conn(db_session, owner_workspace)
     failed = make_run(db_session, conn, status="failed", kind="import", trigger="manual",
                       error_code="file_unreadable")
     r = client.post(f"/sync/runs/{failed.id}/retry", headers=owner_headers)
-    assert r.status_code == 409 and "upload the file again" in r.json()["detail"]
+    assert r.status_code == 409 and "upload a corrected file" in r.json()["detail"]
 
 
 # ---- file-only connections
@@ -180,3 +181,60 @@ def test_a_file_only_connection_needs_no_vault(client: TestClient, owner_headers
         assert r.status_code == 503 and KEK not in r.text
     finally:
         vault_module._cached_vault.cache_clear()
+
+
+@pytest.mark.parametrize("state", ["healthy", "paused", "reconnect_needed"])
+def test_a_staged_import_restarts_the_same_run_once(
+        client: TestClient, db_session: Session, owner_workspace: str,
+        owner_headers: dict[str, str], state: str) -> None:
+    conn = make_conn(db_session, owner_workspace, state=state)
+    response = _upload(client, owner_headers, conn)
+    assert response.status_code == 202
+    run = db_session.get(SyncRun, uuid.UUID(response.json()["id"]))
+    assert run is not None
+    dedupe, created = run.dedupe_key, run.created_at
+    run.status, run.stage, run.attempt = "failed", "fetching", 26
+    run.error_code, run.error_detail = "provider_unknown", "connector missing"
+    run.checkpoint = {"connector_version": "old", "failures": 5}
+    run.enqueued_at = run.finished_at = run.started_at = run.created_at
+    run.queue_job_id = 123
+    db_session.flush()
+
+    r = client.post(f"/sync/runs/{run.id}/retry", headers=owner_headers)
+    assert r.status_code == 202, r.text
+    assert r.json()["id"] == str(run.id)
+    db_session.refresh(run)
+    assert (run.status, run.stage, run.attempt) == ("queued", "pending", 0)
+    assert run.checkpoint == {} and run.error_code is None and run.error_detail is None
+    assert run.finished_at is None and run.started_at is None
+    assert run.enqueued_at is None and run.queue_job_id is None
+    assert (run.dedupe_key, run.created_at) == (dedupe, created)
+    assert db_session.get(ImportFile, run.id).body == FILE
+    assert client.post(f"/sync/runs/{run.id}/retry", headers=owner_headers).status_code == 409
+    assert _upload(client, owner_headers, conn).status_code == 409
+    assert _count(db_session, SyncRun) == 1
+    [event] = db_session.scalars(select(AuditEvent).where(AuditEvent.action == "run.retry")).all()
+    assert event.target_id == str(run.id) and event.detail["previous_attempt"] == "26"
+
+
+@pytest.mark.parametrize("raw_saved", [False, True])
+def test_an_import_restart_refuses_disconnection_or_saved_raw(
+        client: TestClient, db_session: Session, owner_workspace: str,
+        owner_headers: dict[str, str], raw_saved: bool) -> None:
+    conn = make_conn(db_session, owner_workspace)
+    response = _upload(client, owner_headers, conn)
+    run = db_session.get(SyncRun, uuid.UUID(response.json()["id"]))
+    assert run is not None
+    run.status = "failed"
+    if raw_saved:
+        make_raw(db_session, run, 0)
+    else:
+        conn.state = "disconnected"
+    db_session.flush()
+    r = client.post(f"/sync/runs/{run.id}/retry", headers=owner_headers)
+    assert r.status_code == 409
+    if raw_saved:
+        assert "replay" in r.json()["detail"].lower()
+    db_session.refresh(run)
+    assert run.status == "failed" and db_session.get(ImportFile, run.id).body == FILE
+    assert db_session.scalars(select(AuditEvent).where(AuditEvent.action == "run.retry")).all() == []

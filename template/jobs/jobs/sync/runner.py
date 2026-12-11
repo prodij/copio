@@ -199,9 +199,10 @@ class _Execution:
         if self.run.attempt > self.policy.max_claims_per_run:
             self.fail("attempts_exhausted", "the run was claimed too many times without finishing")
         state = self.deps.connection_state(self.spec.connection_id)
-        if state in (ConnectionState.RECONNECT_NEEDED, ConnectionState.DISCONNECTED):
+        local_only = self.spec.kind in NO_CREDENTIAL_KINDS
+        if state is ConnectionState.DISCONNECTED or (not local_only and state is ConnectionState.RECONNECT_NEEDED):
             self.fail("connection_unavailable", f"the connection is {state.value}")
-        if state is ConnectionState.PAUSED:
+        if not local_only and state is ConnectionState.PAUSED:
             self.wait(self.policy.pause_recheck_s, "connection_paused")
         try:
             provider = self.deps.providers(self.spec)

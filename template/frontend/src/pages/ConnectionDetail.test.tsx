@@ -280,3 +280,43 @@ it("a disconnected connection takes no imports", async () => {
   await screen.findByText("orders", { selector: "td" });
   expect(screen.queryByRole("heading", { name: "Import a report file" })).not.toBeInTheDocument();
 });
+
+
+it.each(["paused", "reconnect_needed"])("retries a staged import while %s", async (state) => {
+  const spy = mockFetch({
+    ...health({ state }), "GET /sync/runs": { status: 200, body: [run({ kind: "import" })] },
+    "POST /sync/runs/r-failed/retry": { status: 202, body: run({ kind: "import", status: "queued" }) },
+  });
+  renderPage();
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  expect(retry).toBeEnabled();
+  fireEvent.click(retry);
+  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Retry queued.");
+  expect(posts(spy)).toEqual(["/sync/runs/r-failed/retry"]);
+});
+
+it.each([
+  ["paused", "incremental"], ["reconnect_needed", "report"], ["disconnected", "import"],
+  ["disconnected", "replay"],
+])("keeps retry disabled for a %s %s run", async (state, kind) => {
+  const spy = mockFetch({
+    ...health({ state }), "GET /sync/runs": { status: 200, body: [run({ kind })] },
+  });
+  renderPage();
+  expect(await screen.findByRole("button", { name: "Retry" })).toBeDisabled();
+  expect(posts(spy)).toEqual([]);
+});
+
+it("keeps raw-backed import failures on replay after a retry refusal", async () => {
+  mockFetch({
+    ...health({ state: "reconnect_needed" }),
+    "GET /sync/runs": { status: 200, body: [run({ kind: "import" })] },
+    "POST /sync/runs/r-failed/retry": { status: 409, body: { detail: "This import has stored raw data; replay it after a connector fix" } },
+  });
+  renderPage();
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("replay it after a connector fix");
+  expect(screen.getByRole("button", { name: "Replay" })).toBeEnabled();
+});

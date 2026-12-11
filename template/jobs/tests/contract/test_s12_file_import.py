@@ -14,7 +14,7 @@ import json
 
 import pytest
 
-from jobs.sync.contract import RunStatus, Window
+from jobs.sync.contract import ConnectionState, RunStatus, Window
 from jobs.sync.runner import Outcome, execute
 from jobs.sync.testing import csv_file
 
@@ -186,3 +186,26 @@ def test_nothing_from_the_file_reaches_the_audit_log(implementations: Harness) -
     h.drain()
     logged = json.dumps([e.detail for e in h.audit.events])
     assert "ord-1" not in logged and "20.00" not in logged
+
+
+@pytest.mark.parametrize("kind", ["import", "replay"])
+@pytest.mark.parametrize("state", [ConnectionState.PAUSED, ConnectionState.RECONNECT_NEEDED,
+                                   ConnectionState.DISCONNECTED])
+def test_local_files_need_no_live_connection(
+        implementations: Harness, kind: str, state: ConnectionState) -> None:
+    h = implementations
+    run_id, _ = h.upload(FILE, WINDOW)
+    if kind == "replay":
+        h.drain()
+        run_id = h.ledger.create_replay(run_id, h.files.version)
+    reads, coverage = h.files.call_count, h.coverage()
+    h.connections.set(h.a.connection_id, state)
+    outcome = execute(run_id, h.deps(providers=lambda _spec: h.files))
+    if state is ConnectionState.DISCONNECTED:
+        assert outcome is Outcome.FAILED
+        assert h.run_row(run_id).error_code == "connection_unavailable"
+        assert h.files.call_count == reads and h.coverage() == coverage
+    else:
+        assert outcome is Outcome.SUCCEEDED
+        assert h.files.call_count == reads + 1 and len(h.records()) == 2
+    assert h.provider_calls == 0

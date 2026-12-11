@@ -41,7 +41,11 @@ upload (backend)                                    runner (jobs)
    created, and the worker still runs import and replay runs. It refuses any other run before claiming
    it, naming the missing setting.
 6. **Limits.** `IMPORT_MAX_BYTES` (default 20 MB); extensions `csv`, `tsv`, `txt`, `json`. The
-   filename is never stored or logged: only sha256, size and extension. Parse errors become a fixed
+   inclusive end day must be representable as the next UTC midnight (`9999-12-31` is refused).
+   Synthetic CSV requires unique headers, exact row width and well-formed quoting. Missing cells
+   differ from explicit empty cells; invalid quoting and the CSV reader's field-size limit become
+   permanent `file_unreadable` failures. The existing 200,000-row cap remains.
+   The filename is never stored or logged: only sha256, size and extension. Parse errors become a fixed
    code (`file_unreadable`) on the run, never file contents.
 7. **Coverage.** An import completes its stated window like any other succeeded run, so it can fill a
    hole and join later windows (PR 14). `complete_snapshot` comes from the parser.
@@ -50,8 +54,16 @@ upload (backend)                                    runner (jobs)
    needs no multipart parser. The new run shows in the runs table with kind `import`. File-only
    connections show "From files" instead of Refresh now; the API also refuses refresh, reconnect and
    schedules for them. Any workspace member may upload, like Refresh now.
-9. **Retry and replay.** A failed import can't be retried (its staged copy is gone once the raw is
-   saved): upload a fixed file, or replay the stored file after a connector fix.
+9. **Retry and replay.** A failed import that still has staged bytes and no saved raw object can
+   restart the same run with Retry after the problem is fixed. The connection, run and staged row are
+   locked; workspace ownership, failed status and absence of raw are checked before the outbox reset.
+   Content deduplication and the run ID stay unchanged. Retry clears the old checkpoint/errors and
+   starts a fresh attempt budget; the audit event retains the previous attempt count and error code.
+   A second click sees the queued run and is refused. Once raw is saved, use Replay after a connector
+   fix or upload a corrected file; Retry cannot copy or discard authoritative raw data.
+   Import and replay read local files/raw, so paused and reconnect-needed connections allow them
+   (including Retry/Resume controls). Disconnected connections refuse all work. Online runs still
+   wait while paused and fail while reconnect is needed.
 10. **Local stack.** `docker-compose.yml` sets `SYNC_PROVIDERS=jobs.sync.testing.files:register`, so a
     `synthetic_file` connection imports end to end locally. The AWS compose file never loads it.
 
@@ -75,3 +87,12 @@ upload (backend)                                    runner (jobs)
   and the runner loaded from the environment, on Postgres and moto S3.
 - Frontend: the import form sends the file as the body with its days and type, never its name, and
   checks dates and type first; file-only connections hide Refresh now; disconnected ones hide the form.
+
+
+## Remaining resource limit
+
+The synthetic format has no agreed column or total-cell budget yet. The upload byte cap and row cap
+alone are not a bound on expanded records: a synthetic 1,059,800-byte file with 100 rows and 10,003
+columns used 27,117,120 peak Python bytes in a local `tracemalloc` probe (2026-12-11). No large/OOM
+probe was run. Define a column/cell budget for each real report adapter before accepting merchant
+files; no merchant schema limit is inferred from this synthetic format.

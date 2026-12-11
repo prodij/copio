@@ -19,7 +19,14 @@ from app.audit import record
 from app.auth.deps import require_principal
 from app.auth.principal import Principal
 from app.connectors.health import ACTIVE, get_connection, now
-from app.connectors.models import Connection, RawObject, SyncRun, SyncSchedule, SyncStream
+from app.connectors.models import (
+    Connection,
+    ImportFile,
+    RawObject,
+    SyncRun,
+    SyncSchedule,
+    SyncStream,
+)
 from app.connectors.routes import FILE_ONLY
 from app.db import get_session
 from app.workspaces.routes import CurrentWorkspace, current_workspace
@@ -167,6 +174,15 @@ def _require_healthy(conn: Connection, action: str) -> None:
                             f"Cannot {action}: the connection is {conn.state}{reason}")
 
 
+def _require_runnable(conn: Connection, kind: str, action: str) -> None:
+    # Local files/raw need no provider access; disconnected remains an explicit stop for all work.
+    if kind in ("import", "replay"):
+        if conn.state == "disconnected":
+            raise HTTPException(status.HTTP_409_CONFLICT, f"Cannot {action}: the connection is disconnected")
+    else:
+        _require_healthy(conn, action)
+
+
 def _has_active_run(session: Session, connection_id: uuid.UUID, dataset: str) -> bool:
     return session.scalar(select(SyncRun.id).where(
         SyncRun.connection_id == connection_id, SyncRun.dataset == dataset, SyncRun.status.in_(ACTIVE))
@@ -226,17 +242,34 @@ def refresh_now(connection_id: uuid.UUID, dataset: str, current: Current, sessio
 
 @router.post("/runs/{run_id}/retry", status_code=202, response_model=RunOut)
 def retry_run(run_id: uuid.UUID, current: Current, session: Db, actor: Actor) -> RunOut:
-    """A failed run is terminal; retrying creates a new run for the same unit of work. The checkpoint
-    is carried over, so a report that was already requested is polled, never requested again."""
+    """Retry online work in a new run, carrying its checkpoint. A failed import with staged bytes and
+    no raw object restarts its existing content-deduplicated run; raw-backed imports use Replay."""
     failed = _get_run(session, current, run_id)
     conn = _lock_connection(session, current, failed.connection_id)
-    session.refresh(failed)
+    session.refresh(failed, with_for_update=True)
     if failed.status != "failed":
         raise HTTPException(status.HTTP_409_CONFLICT, f"Only a failed run can be retried; this one is {failed.status}")
-    _require_healthy(conn, "retry")
+    _require_runnable(conn, failed.kind, "retry")
     if failed.kind == "import":
-        raise HTTPException(status.HTTP_409_CONFLICT,
-                            "An import can't be retried: upload the file again, or replay it after a connector fix")
+        raw = session.scalar(select(RawObject.id).where(RawObject.run_id == failed.id).limit(1))
+        if raw is not None:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "This import has stored raw data; replay it after a connector fix")
+        staged = session.get(ImportFile, failed.id, with_for_update=True)
+        if staged is None or staged.workspace_id != failed.workspace_id:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "No recoverable source remains; restore the staged file or upload a corrected file")
+        previous_attempt, previous_error = str(failed.attempt), failed.error_code or ""
+        failed.status, failed.stage, failed.trigger = "queued", "pending", "retry"
+        failed.attempt, failed.checkpoint = 0, {}
+        failed.enqueued_at = failed.queue_job_id = None
+        failed.started_at = failed.finished_at = failed.next_attempt_at = None
+        failed.error_code = failed.error_detail = failed.provider_request_ref = failed.wait_reason = None
+        failed.requested_by = actor.user_id
+        _audit(session, current, actor, "run.retry", failed, retry_of=str(failed.id), restarted="true",
+               previous_attempt=previous_attempt, previous_error_code=previous_error)
+        session.commit()
+        return _out(failed)
     run = SyncRun(
         workspace_id=failed.workspace_id, connection_id=failed.connection_id, dataset=failed.dataset,
         kind=failed.kind, trigger="retry", window_start=failed.window_start, window_end=failed.window_end,
@@ -260,7 +293,7 @@ def resume_run(run_id: uuid.UUID, current: Current, session: Db, actor: Actor) -
     session.refresh(run, with_for_update=True)
     if run.status != "waiting":
         raise HTTPException(status.HTTP_409_CONFLICT, f"Only a waiting run can be resumed; this one is {run.status}")
-    _require_healthy(conn, "resume")
+    _require_runnable(conn, run.kind, "resume")
     previous_wait = run.wait_reason or ""
     run.status, run.enqueued_at, run.queue_job_id = "queued", None, None
     run.next_attempt_at, run.wait_reason = now(), None

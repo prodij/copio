@@ -175,3 +175,13 @@ def test_misconfiguration_never_echoes_secrets() -> None:
     with pytest.raises(ExecutorMisconfigured) as info:
         deps_from_env(env)
     assert "s3cret" not in str(info.value) and "c2VjcmV0" not in str(info.value)
+
+
+@pytest.mark.parametrize("kind", [RunKind.INCREMENTAL, RunKind.REPORT])
+@pytest.mark.parametrize("state", [ConnectionState.PAUSED, ConnectionState.RECONNECT_NEEDED])
+def test_online_runs_still_wait_or_fail_when_connection_is_unavailable(
+        h: Harness, kind: RunKind, state: ConnectionState) -> None:
+    h.connections.set(h.a.connection_id, state)
+    run_id = h.submit(h.spec(kind=kind))
+    assert h.once(run_id) is (Outcome.WAITING if state is ConnectionState.PAUSED else Outcome.FAILED)
+    assert h.provider_calls == 0

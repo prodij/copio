@@ -75,6 +75,8 @@ async def import_file(
 ) -> RunOut:
     """Queue an import of one report file covering [start, end] (whole UTC days). The same file for the
     same days is the same run (409); a corrected file is a new run, and newer record versions win."""
+    if end == date.max:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The last day must be before 9999-12-31")
     if end < start:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The end date is before the start date")
     if (end - start).days >= MAX_WINDOW_DAYS:

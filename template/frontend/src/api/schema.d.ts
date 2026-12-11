@@ -447,8 +447,8 @@ export interface paths {
         put?: never;
         /**
          * Retry Run
-         * @description A failed run is terminal; retrying creates a new run for the same unit of work. The checkpoint
-         *     is carried over, so a report that was already requested is polled, never requested again.
+         * @description Retry online work in a new run, carrying its checkpoint. A failed import with staged bytes and
+         *     no raw object restarts its existing content-deduplicated run; raw-backed imports use Replay.
          */
         post: operations["retry_run_sync_runs__run_id__retry_post"];
         delete?: never;
