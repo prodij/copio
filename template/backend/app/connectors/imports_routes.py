@@ -102,7 +102,7 @@ async def import_file(
         dedupe_key=f"{conn.id}:{dataset}:import:{window_start.isoformat()}:{window_end.isoformat()}:{sha}",
         status="queued", requested_by=actor.user_id, enqueued_at=None,
     )
-    _insert(session, run, "This file was already imported for these days")
+    _insert(session, run, "A run already exists for this file and date range. Check Runs for its status.")
     session.add(ImportFile(run_id=run.id, workspace_id=current.workspace.id, sha256=sha, size=len(body),
                            ext=ext, body=body))
     _audit(session, current, actor, "run.import", run, sha256=sha, size=str(len(body)), ext=ext,

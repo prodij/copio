@@ -126,7 +126,7 @@ def test_parallel_identical_uploads_stage_one_run_and_audit_event(
             accepted, duplicate = sorted((call.result(timeout=20) for call in uploads),
                                          key=lambda response: response.status_code)
         assert (accepted.status_code, duplicate.status_code) == (202, 409), (accepted.text, duplicate.text)
-        assert duplicate.json()["detail"] == "This file was already imported for these days"
+        assert duplicate.json()["detail"] == "A run already exists for this file and date range. Check Runs for its status."
 
         with Session(engine) as check:
             run = check.scalars(select(SyncRun).where(SyncRun.connection_id == connection_id)).one()

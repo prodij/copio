@@ -41,14 +41,15 @@ export function ImportFileForm({ connection, datasets, action }: {
     setProblem(why);
     if (why || !file || !ext) return;
     action.act(key, () => importFile(connection.id, dataset, { start, end, ext }, file),
-      `File queued for import into ${dataset}. It is published once a worker reads it.`);
+      `File queued for import into ${dataset}. Check Runs for its status.`);
   };
 
   return (
     <form onSubmit={submit} noValidate aria-describedby="import-help" className="space-y-3">
       <p id="import-help" className="text-xs text-muted-foreground">
         Download the report from the provider&apos;s site, then upload it here with the days it covers.
-        Uploading the same file twice does nothing; a corrected file replaces older versions of its rows.
+        The same file and dates won&apos;t create a second run. A corrected file can replace older versions of its rows.
+        {" "}<a href="#runs" className="text-primary underline">Check import runs</a>.
       </p>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="space-y-1 text-sm">

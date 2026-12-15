@@ -246,6 +246,27 @@ it("uploads a report file with the days it covers and never its name", async () 
   expect(req.url).not.toContain("private-name");
 });
 
+it("sends a duplicate uploader to the existing run list without reporting success", async () => {
+  const duplicate = "A run already exists for this file and date range. Check Runs for its status.";
+  const spy = mockFetch({
+    ...health(),
+    "GET /sync/runs": { status: 200, body: [run({ id: "r-imp", kind: "import", status: "queued" })] },
+    [`POST ${importPath}`]: { status: 409, body: { detail: duplicate } },
+  });
+  renderPage();
+  const area = await screen.findByRole("region", { name: "Import a report file" });
+  fireEvent.change(within(area).getByLabelText("First day"), { target: { value: "2026-11-01" } });
+  fireEvent.change(within(area).getByLabelText("Last day"), { target: { value: "2026-11-01" } });
+  fireEvent.change(within(area).getByLabelText("File"), { target: { files: [new File(["x"], "report.csv")] } });
+  fireEvent.click(within(area).getByRole("button", { name: "Import file" }));
+  expect(await within(area).findByRole("alert")).toHaveTextContent(duplicate);
+  expect(within(area).queryByRole("status")).not.toBeInTheDocument();
+  const runs = screen.getByRole("region", { name: "Runs" });
+  expect(within(area).getByRole("link", { name: "Check import runs" })).toHaveAttribute("href", `#${runs.id}`);
+  expect(within(runs).getByText("Queued")).toBeInTheDocument();
+  expect(posts(spy)).toEqual([importPath]);
+});
+
 it("refuses a file type it can't import before sending anything", async () => {
   const spy = mockFetch({ ...health(), "GET /sync/runs": { status: 200, body: [] } });
   renderPage();

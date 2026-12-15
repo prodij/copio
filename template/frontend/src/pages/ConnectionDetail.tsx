@@ -63,9 +63,9 @@ export function ConnectionDetail() {
         </section>
       )}
 
-      <section aria-labelledby="runs" className="space-y-2">
+      <section id="runs" aria-labelledby="runs-title" className="space-y-2">
         <div className="flex items-center justify-between gap-3">
-          <h2 id="runs" className="font-medium">Runs</h2>
+          <h2 id="runs-title" className="font-medium">Runs</h2>
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
             Status
             <select value={status} onChange={(e) => setStatus(e.target.value)}
