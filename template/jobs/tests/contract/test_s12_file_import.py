@@ -11,18 +11,18 @@ coverage; replaying an import re-reads the stored file."""
 import csv
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
 from jobs.sync.contract import ConnectionState, RunStatus, Window
 from jobs.sync.runner import Outcome, execute
-from jobs.sync.testing import csv_file
 
 from .harness import DAY, START, Harness, WorkerKilled
 
 WINDOW = Window(START, START + DAY)
-FILE = csv_file([{"key": "ord-1", "version": "2026-11-01T10:00:00Z", "amount": "20.00"},
-                 {"key": "ord-2", "version": "2026-11-01T11:00:00Z", "amount": "12.50"}])
+SAMPLES = Path(__file__).with_name("samples")
+FILE = (SAMPLES / "sample-orders.csv").read_bytes()
 
 
 def _ok(h: Harness, run_id: object) -> None:
@@ -64,8 +64,7 @@ def test_a_corrected_file_is_a_new_run_and_newer_versions_win(implementations: H
     h = implementations
     first, _ = h.upload(FILE, WINDOW)
     h.drain()
-    fixed = csv_file([{"key": "ord-1", "version": "2026-11-01T12:00:00Z", "amount": "18.00"},
-                      {"key": "ord-2", "version": "2026-11-01T09:00:00Z", "amount": "99.99"}])
+    fixed = (SAMPLES / "sample-orders-corrected.csv").read_bytes()
     second, created = h.upload(fixed, WINDOW)
     h.drain()
 

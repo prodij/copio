@@ -15,6 +15,36 @@ not rk_test_: https://dashboard.stripe.com/test/apikeys) into `STRIPE_SECRET_KEY
 Stripe provider until `make bootstrap` adds it, and new workspaces fail until then. Workspaces created
 before the key get their Stripe customer at their first checkout.
 
+## Try a sample report import locally
+
+This demo uses synthetic data only. It needs a running local stack, a workspace you own, and
+the default local `jobs` worker. The local Compose file registers the sample importer by default; if
+you supplied a custom `SYNC_PROVIDERS`, include `jobs.sync.testing.files:register` for this demo. It
+does not connect to a seller account or support native provider exports.
+
+1. Using your local authenticated API client in that workspace, send this body to `POST /connections`
+   on the local API URL printed by `make bootstrap`. Use a different `account_ref` for a fresh run.
+   No provider credentials are needed.
+
+   ```json
+   {"provider":"synthetic_file","account_ref":"sample-report","display_name":"Sample report"}
+   ```
+
+2. In the app, open **Connections → Sample report → Import a report file**. Set **Dataset** to
+   `events` and set **First day** and **Last day** both to `2026-11-01` (UTC). Choose
+   [sample-orders.csv](jobs/tests/contract/samples/sample-orders.csv) and click **Import file**.
+3. In **Runs**, the import should go from queued to succeeded once the worker publishes it.
+   **Datasets** then shows coverage for November 1 UTC. Re-uploading the same file for that dataset
+   and day reports a duplicate and does not create a second run.
+4. Without changing the dataset or dates, upload
+   [sample-orders-corrected.csv](jobs/tests/contract/samples/sample-orders-corrected.csv).
+   This creates a new run. In the stored data, `ord-1` changes from 20.00 to 18.00 because its version
+   is newer; `ord-2` stays 12.50 because its correction has an older version. The Connections screen
+   shows the runs and coverage, not the individual records.
+
+The same two files are used by the import contract tests. A plain upload of any provider's CSV is not
+a substitute for writing that provider's parser.
+
 ## Mock payment (local tests with no Stripe account)
 
 Mock payment fakes only the payment step, so `make e2e` can prove sign-up to premium with no Stripe key.
