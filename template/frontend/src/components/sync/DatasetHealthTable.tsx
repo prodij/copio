@@ -33,7 +33,12 @@ export function DatasetHealthTable({ connection, datasets, action }: {
   action: ReturnType<typeof useSyncAction>;
 }) {
   if (!datasets.length) {
-    return <p className="text-sm text-muted-foreground">No datasets yet. They appear once a schedule is set or a first sync runs.</p>;
+    return (
+      <p className="text-sm text-muted-foreground">
+        {connection.file_only ? "No datasets yet. They appear once a first file is imported."
+          : "No datasets yet. They appear once a schedule is set or a first sync runs."}
+      </p>
+    );
   }
   const blocked = connection.state !== "healthy" ? `The connection is ${connection.state.replaceAll("_", " ")}` : undefined;
   return (
@@ -76,7 +81,7 @@ export function DatasetHealthTable({ connection, datasets, action }: {
                   ) : <span className="text-muted-foreground">—</span>}
                 </td>
                 <td className={`py-2 text-right ${stack.cell} ${stack.wide} max-sm:text-left`}>
-                  <ConfirmAction
+                  {connection.file_only ? <span className="text-xs text-muted-foreground">From files</span> : <ConfirmAction
                     label="Refresh now"
                     question={`Sync ${d.dataset} now?`}
                     disabled={!!blocked || !!d.active_run_id}
@@ -84,7 +89,7 @@ export function DatasetHealthTable({ connection, datasets, action }: {
                     pending={action.pendingKey === key}
                     onConfirm={() => action.act(key, () => refreshDataset(connection.id, d.dataset),
                       `Refresh of ${d.dataset} queued. It starts when a worker picks it up.`)}
-                  />
+                  />}
                 </td>
               </tr>
             );

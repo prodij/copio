@@ -6,6 +6,7 @@ deterministic, so a scenario that fails once fails every time.
 
 from jobs.sync.testing.faults import Fault, FaultPlan, FaultRule, SchemaChanged
 from jobs.sync.testing.feed import SyntheticFeed
+from jobs.sync.testing.files import SyntheticFileImporter, csv_file
 from jobs.sync.testing.report import SyntheticReportProvider
 from jobs.sync.testing.world import (
     SYNTHETIC_WORKSPACES,
@@ -21,6 +22,8 @@ __all__ = [
     "SchemaChanged",
     "SyntheticAccount",
     "SyntheticFeed",
+    "SyntheticFileImporter",
     "SyntheticReportProvider",
     "SyntheticWorld",
+    "csv_file",
 ]

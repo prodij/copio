@@ -9,6 +9,7 @@ import { connectionHealthQuery, runsQuery } from "@/components/sync/api";
 import { ConnectionStateBadge } from "@/components/sync/badges";
 import { ConnectionActions } from "@/components/sync/ConnectionActions";
 import { DatasetHealthTable } from "@/components/sync/DatasetHealthTable";
+import { ImportFileForm } from "@/components/sync/ImportFileForm";
 import { RunsTable } from "@/components/sync/RunsTable";
 import { ActionNotice, useSyncAction } from "@/components/sync/useSyncAction";
 
@@ -53,6 +54,14 @@ export function ConnectionDetail() {
         <ActionNotice notice={action.notice} scope={["refresh"]} />
         <DatasetHealthTable connection={connection} datasets={datasets} action={action} />
       </section>
+
+      {connection.state !== "disconnected" && (
+        <section aria-labelledby="import" className="space-y-2">
+          <h2 id="import" className="font-medium">Import a report file</h2>
+          <ActionNotice notice={action.notice} scope={["import"]} />
+          <ImportFileForm connection={connection} datasets={datasets} action={action} />
+        </section>
+      )}
 
       <section aria-labelledby="runs" className="space-y-2">
         <div className="flex items-center justify-between gap-3">

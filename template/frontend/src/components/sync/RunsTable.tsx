@@ -45,11 +45,13 @@ function RunDetailPanel({ runId }: { runId: string }) {
 
 function RunActions({ run, connection, action }: { run: Run; connection: ConnectionSummary; action: ReturnType<typeof useSyncAction> }) {
   const healthy = connection.state === "healthy";
+  const localOnly = run.kind === "import" || run.kind === "replay";
+  const runnable = localOnly ? connection.state !== "disconnected" : healthy;
   const blocked = `The connection is ${connection.state.replaceAll("_", " ")}`;
   if (run.status === "failed") {
     return (
       <span className="inline-flex flex-wrap justify-end gap-1.5 max-sm:justify-start">
-        <ConfirmAction label="Retry" question="Retry this run?" disabled={!healthy} disabledReason={blocked}
+        <ConfirmAction label="Retry" question="Retry this run?" disabled={!runnable} disabledReason={blocked}
           pending={action.pendingKey === `retry:${run.id}`}
           onConfirm={() => action.act(`retry:${run.id}`, () => retryRun(run.id), "Retry queued.")} />
         <ReplayButton run={run} connection={connection} action={action} />
@@ -58,7 +60,7 @@ function RunActions({ run, connection, action }: { run: Run; connection: Connect
   }
   if (run.status === "waiting") {
     return (
-      <ConfirmAction label="Resume now" question="Run it now instead of waiting?" disabled={!healthy} disabledReason={blocked}
+      <ConfirmAction label="Resume now" question="Run it now instead of waiting?" disabled={!runnable} disabledReason={blocked}
         pending={action.pendingKey === `resume:${run.id}`}
         onConfirm={() => action.act(`resume:${run.id}`, () => resumeRun(run.id), "Run put back in the queue.")} />
     );
