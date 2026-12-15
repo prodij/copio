@@ -452,3 +452,41 @@ def test_a_recovered_run_finishes_once_the_worker_can_run_it(engine: Procrastina
     dispatcher.dispatch()
     engine.run_worker(queues=[SYNC_QUEUE], until_idle=True)
     assert recorder.calls == [run_id]
+
+
+def test_lost_job_recovery_leaves_a_peer_workspaces_live_lease_untouched(
+        engine: ProcrastinateEngine, db: Engine, two_workspaces: tuple[str, str]) -> None:
+    """The same dataset in another workspace is neither unblocked nor requeued by this recovery."""
+    workspace, peer_workspace = two_workspaces
+    connection = make_connection(db, workspace)
+    peer_connection = make_connection(db, peer_workspace)
+    run = make_run(db, workspace, connection)
+    peer_run = make_run(db, peer_workspace, peer_connection)
+    dispatcher = Dispatcher(engine, lost_after_s=0)
+    assert set(dispatcher.dispatch().new) == {run, peer_run}
+
+    ledger = PgLedger(db)
+    assert ledger.claim(run, "interrupted-worker", 60) is not None
+    assert ledger.claim(peer_run, "peer-worker", 600) is not None
+    _end_job(db, run, "failed")
+    _end_job(db, peer_run, "failed")
+    peer_before = run_row(db, peer_run)
+    first_job = run_row(db, run)["queue_job_id"]
+    with db.begin() as conn:
+        conn.execute(text(
+            "update sync_streams set lease_expires_at = now() - interval '1 second'"
+            " where connection_id = :connection"
+        ), {"connection": connection})
+
+    assert dispatcher.dispatch().recovered == [run]
+    assert run_row(db, run)["queue_job_id"] != first_job
+    assert run_row(db, peer_run) == peer_before
+    assert dispatcher.dispatch().total == 0
+
+    with db.begin() as conn:
+        conn.execute(text(
+            "update sync_streams set lease_expires_at = now() - interval '1 second'"
+            " where connection_id = :connection"
+        ), {"connection": peer_connection})
+    assert dispatcher.dispatch().recovered == [peer_run]
+    assert dispatcher.dispatch().total == 0
