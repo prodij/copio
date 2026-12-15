@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.audit.models import AuditEvent
@@ -39,15 +39,18 @@ def _nothing_written(db: Session) -> None:
     assert db.scalars(select(AuditEvent).where(AuditEvent.action == "run.import")).all() == []
 
 
+@pytest.mark.parametrize("database_zone", ["UTC", "America/Los_Angeles"])
 def test_an_upload_stages_the_file_and_queues_an_import_run(
-        client: TestClient, db_session: Session, owner_workspace: str, owner_headers: dict[str, str]) -> None:
+        client: TestClient, db_session: Session, owner_workspace: str, owner_headers: dict[str, str],
+        database_zone: str) -> None:
+    db_session.execute(text("SELECT set_config('TimeZone', :zone, true)"), {"zone": database_zone})
     conn = make_conn(db_session, owner_workspace)
     r = _upload(client, owner_headers, conn, filename="secret-report.csv")
     assert r.status_code == 202, r.text
     out = r.json()
     assert (out["kind"], out["trigger"], out["status"]) == ("import", "manual", "queued")
-    assert out["window_start"].startswith("2026-11-01T00:00:00")
-    assert out["window_end"].startswith("2026-11-03T00:00:00")  # the end day is included
+    assert out["window_start"] == "2026-11-01T00:00:00Z"
+    assert out["window_end"] == "2026-11-03T00:00:00Z"  # the end day is included
 
     run = db_session.get(SyncRun, uuid.UUID(out["id"]))
     assert run is not None and run.enqueued_at is None

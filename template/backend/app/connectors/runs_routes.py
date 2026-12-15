@@ -6,11 +6,11 @@ Each action locks the connection row first, so two clicks on the same connection
 """
 import re
 import uuid
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, field_serializer
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -65,6 +65,11 @@ class RunOut(BaseModel):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+
+    @field_serializer("window_start", "window_end", when_used="json")
+    def serialize_window(self, value: datetime) -> datetime:
+        # Sync windows are expressed in UTC, regardless of the database session's display zone.
+        return value.astimezone(UTC)
 
 
 class RunDetail(RunOut):
