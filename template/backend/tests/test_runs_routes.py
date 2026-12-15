@@ -304,3 +304,28 @@ def test_replay_is_refused_for_a_disconnected_connection(
     source = make_run(db_session, make_conn(db_session, owner_workspace, state="disconnected"), status="failed")
     make_raw(db_session, source, 1)
     assert client.post(f"/sync/runs/{source.id}/replay", headers=owner_headers).status_code == 409
+
+
+@pytest.mark.parametrize("state", ["paused", "reconnect_needed"])
+@pytest.mark.parametrize("kind", ["import", "replay"])
+def test_local_waiting_runs_can_be_resumed_without_provider_access(
+        client: TestClient, db_session: Session, owner_workspace: str,
+        owner_headers: dict[str, str], state: str, kind: str) -> None:
+    conn = make_conn(db_session, owner_workspace, state=state)
+    waiting = make_run(db_session, conn, status="waiting", kind=kind, next_attempt_at=ago(minutes=-10))
+    r = client.post(f"/sync/runs/{waiting.id}/resume", headers=owner_headers)
+    assert r.status_code == 202, r.text
+    assert _assert_outbox(db_session, r.json()).id == waiting.id
+
+
+@pytest.mark.parametrize("state", ["paused", "reconnect_needed"])
+def test_a_failed_replay_can_be_retried_without_provider_access(
+        client: TestClient, db_session: Session, owner_workspace: str,
+        owner_headers: dict[str, str], state: str) -> None:
+    conn = make_conn(db_session, owner_workspace, state=state)
+    source = make_run(db_session, conn, status="succeeded")
+    failed = make_run(db_session, conn, status="failed", kind="replay", replay_of=source.id)
+    r = client.post(f"/sync/runs/{failed.id}/retry", headers=owner_headers)
+    assert r.status_code == 202, r.text
+    retried = _assert_outbox(db_session, r.json())
+    assert retried.id != failed.id and retried.replay_of == source.id

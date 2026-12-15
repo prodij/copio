@@ -13,7 +13,8 @@ export function ConnectionActions({ connection, action }: { connection: Connecti
   const [reconnecting, setReconnecting] = useState(false);
   const busy = action.pendingKey?.startsWith("connection:") ?? false;
   const { id, state } = connection;
-  const canReconnect = state === "reconnect_needed" || state === "disconnected";
+  // A file-only connection has no credential to replace, so it never offers Reconnect.
+  const canReconnect = !connection.file_only && (state === "reconnect_needed" || state === "disconnected");
   return (
     <div className="space-y-2">
       <div role="group" aria-label="Connection controls" className="flex flex-wrap items-center gap-2">

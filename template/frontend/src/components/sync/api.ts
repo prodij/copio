@@ -89,3 +89,15 @@ export const reconnectConnection = (connectionId: string, accessToken: string) =
     ...connectionPath(connectionId),
     body: { credentials: { access_token: accessToken } },
   }));
+
+export type ImportExt = "csv" | "tsv" | "txt" | "json";
+
+/** The body is the file itself; only the days it covers and its type go along, never its name. */
+export const importFile = (connectionId: string, dataset: string,
+  query: { start: string; end: string; ext: ImportExt }, file: Blob) =>
+  unwrap(api.POST("/sync/connections/{connection_id}/datasets/{dataset}/imports", {
+    params: { path: { connection_id: connectionId, dataset }, query },
+    body: file as unknown as string,
+    bodySerializer: (body: unknown) => body as Blob,
+    headers: { "content-type": "application/octet-stream" },
+  }));

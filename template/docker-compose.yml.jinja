@@ -223,6 +223,9 @@ services:
       APP_ENV: ${APP_ENV:-}
       CONNECTOR_LOCAL_KEK: ${CONNECTOR_LOCAL_KEK:-}
       CONNECTOR_KMS_KEY_ID: ${CONNECTOR_KMS_KEY_ID:-}
+      # Local only: lets a file-only `synthetic_file` connection import uploaded test files. A product
+      # lists its own connector modules here (comma-separated).
+      SYNC_PROVIDERS: ${SYNC_PROVIDERS:-jobs.sync.testing.files:register}
     depends_on: {postgres: {condition: service_healthy}}
 
   frontend:
