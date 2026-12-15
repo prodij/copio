@@ -30,6 +30,17 @@ const refetchInterval = 30_000;
 
 export const syncKeys = { all: ["sync"] as const };
 
+export const sampleWorkspaceQuery = queryOptions({
+  queryKey: ["sync", "sample-workspace"],
+  queryFn: () => unwrap(api.GET("/me/workspace")),
+  retry: false,
+});
+
+export const createSampleConnection = (displayName: string, accountRef: string) =>
+  unwrap(api.POST("/connections", {
+    body: { provider: "synthetic_file", display_name: displayName, account_ref: accountRef },
+  }));
+
 export const connectionsQuery = queryOptions({
   queryKey: ["sync", "connections"],
   queryFn: () => unwrap(api.GET("/sync/connections")),
