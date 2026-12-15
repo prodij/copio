@@ -236,6 +236,7 @@ services:
     # public values: the issuer, and the client and project ids from .bootstrap/frontend.env.
     env_file: [{path: .bootstrap/frontend.env, required: false}]
     environment:
+      VITE_ENABLE_SAMPLE_IMPORT: ${VITE_ENABLE_SAMPLE_IMPORT:-true} # local synthetic connector UI
       VITE_API_BASE_URL: http://api.{{ domain }}:${API_PORT:-8000}
       ZITADEL_ISSUER: *zitadel-url
     volumes:

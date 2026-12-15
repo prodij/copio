@@ -7,6 +7,7 @@ import { connectionsQuery, operatorHealthQuery } from "@/components/sync/api";
 import { ConnectionStateBadge } from "@/components/sync/badges";
 import { ago, when } from "@/components/sync/format";
 import { OperatorHealthPanel } from "@/components/sync/OperatorHealthPanel";
+import { SampleConnectionForm } from "@/components/sync/SampleConnectionForm";
 import { stack } from "@/components/sync/stack";
 
 export function Connections() {
@@ -17,6 +18,7 @@ export function Connections() {
   return (
     <div className="space-y-6">
       <h1 className="text-lg font-semibold">Connections</h1>
+      {import.meta.env.VITE_ENABLE_SAMPLE_IMPORT === "true" && <SampleConnectionForm />}
       {connections.data.length === 0 ? (
         <div className="space-y-1 text-sm">
           <p>No connections yet</p>

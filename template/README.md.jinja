@@ -22,13 +22,10 @@ the default local `jobs` worker. The local Compose file registers the sample imp
 you supplied a custom `SYNC_PROVIDERS`, include `jobs.sync.testing.files:register` for this demo. It
 does not connect to a seller account or support native provider exports.
 
-1. Using your local authenticated API client in that workspace, send this body to `POST /connections`
-   on the local API URL printed by `make bootstrap`. Use a different `account_ref` for a fresh run.
-   No provider credentials are needed.
-
-   ```json
-   {"provider":"synthetic_file","account_ref":"sample-report","display_name":"Sample report"}
-   ```
+1. In **Connections**, choose **Add sample connection**. Enter **Sample report** and the reference
+   `sample-report`, then click **Create sample connection**. Use a different reference for a fresh run.
+   No provider credentials are needed. The button is shown to workspace owners in local Compose.
+   Set `VITE_ENABLE_SAMPLE_IMPORT=false` for local frontend setups that do not use the sample importer.
 
 2. In the app, open **Connections → Sample report → Import a report file**. Set **Dataset** to
    `events` and set **First day** and **Last day** both to `2026-11-01` (UTC). Choose
