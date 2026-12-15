@@ -1,20 +1,29 @@
 """Report-file import: the upload stages the file and writes one outbox run and one audit event, in one
 transaction; a refused upload writes none of them. File-only connections take no credentials."""
+import asyncio
 import hashlib
 import json
 import uuid
-from typing import Any
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from typing import Any, cast
 
 import pytest
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 from app.audit.models import AuditEvent
+from app.config import Settings
+from app.connectors import imports_routes
 from app.connectors import vault as vault_module
 from app.connectors.imports_routes import import_max_bytes
 from app.connectors.models import Connection, Credential, ImportFile, SyncRun
+from app.db import engine_for, get_session
 from app.workspaces.models import Workspace
+from tests.auth_helpers import AuthHeaders
 from tests.test_connections import KEK, api, vault  # noqa: F401 - fixtures
 from tests.test_health_routes import make_conn, make_raw, make_run
 
@@ -75,6 +84,65 @@ def test_the_same_file_for_the_same_days_is_refused(
     assert _count(db_session, SyncRun) == 1 and _count(db_session, ImportFile) == 1
     assert _upload(client, owner_headers, conn, body=FILE + b"ord-2,2026-11-01T11:00:00Z,,1\n").status_code == 202
     assert _upload(client, owner_headers, conn, start="2026-11-02").status_code == 202
+
+
+def test_parallel_identical_uploads_stage_one_run_and_audit_event(
+        client: TestClient, settings: Settings, auth: AuthHeaders, monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = engine_for(settings.database_url)
+    org_id = f"report-concurrency-{uuid.uuid4()}"
+    with Session(engine) as seed:
+        ws = Workspace(name="Synthetic concurrent upload", owner_user_id="u-upload", zitadel_org_id=org_id,
+                       status="ready")
+        seed.add(ws)
+        seed.flush()
+        workspace_id, connection_id = ws.id, make_conn(seed, ws.id).id
+        seed.commit()
+
+    def request_session() -> Iterator[Session]:
+        with Session(engine) as session:
+            yield session
+
+    # Synchronize after both bodies are read and immediately before the real DB lock/insert.
+    # Two clients have their own app loops and their own DB sessions, unlike the normal fixture.
+    rendezvous = Barrier(2)
+    read_capped = imports_routes._read_capped
+
+    async def read_together(request: Request, limit: int) -> bytes:
+        data = await read_capped(request, limit)
+        await asyncio.to_thread(rendezvous.wait, 10)
+        return data
+
+    app = cast(FastAPI, client.app)
+    headers = auth("u-upload", {org_id: "owner"})
+    def upload() -> Any:
+        with TestClient(app) as request_client:
+            return _upload(request_client, headers, str(connection_id))
+
+    try:
+        monkeypatch.setitem(app.dependency_overrides, get_session, request_session)
+        monkeypatch.setattr(imports_routes, "_read_capped", read_together)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            uploads = [pool.submit(upload), pool.submit(upload)]
+            accepted, duplicate = sorted((call.result(timeout=20) for call in uploads),
+                                         key=lambda response: response.status_code)
+        assert (accepted.status_code, duplicate.status_code) == (202, 409), (accepted.text, duplicate.text)
+        assert duplicate.json()["detail"] == "This file was already imported for these days"
+
+        with Session(engine) as check:
+            run = check.scalars(select(SyncRun).where(SyncRun.connection_id == connection_id)).one()
+            staged = check.scalars(select(ImportFile).where(ImportFile.workspace_id == workspace_id)).one()
+            event = check.scalars(select(AuditEvent).where(
+                AuditEvent.workspace_id == workspace_id, AuditEvent.action == "run.import")).one()
+            assert str(run.id) == accepted.json()["id"] == event.target_id
+            assert run.status == "queued" and run.enqueued_at is None
+            assert staged.run_id == run.id and staged.body == FILE
+            assert staged.sha256 == event.detail["sha256"] == hashlib.sha256(FILE).hexdigest()
+    finally:
+        # The backend's metadata-only test schema has no migration-only audit trigger.
+        with engine.begin() as cleanup:
+            for model in (AuditEvent, ImportFile, SyncRun, Connection):
+                cleanup.execute(delete(model).where(model.workspace_id == workspace_id))
+            cleanup.execute(delete(Workspace).where(Workspace.id == workspace_id))
 
 
 @pytest.mark.parametrize(("params", "body", "code"), [
