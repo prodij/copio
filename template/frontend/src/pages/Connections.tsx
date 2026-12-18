@@ -8,7 +8,7 @@ import { ConnectionStateBadge } from "@/components/sync/badges";
 import { ago, when } from "@/components/sync/format";
 import { OperatorHealthPanel } from "@/components/sync/OperatorHealthPanel";
 import { SampleConnectionForm } from "@/components/sync/SampleConnectionForm";
-import { stack } from "@/components/sync/stack";
+import { phoneControls, stack } from "@/components/sync/stack";
 
 export function Connections() {
   const connections = useQuery(connectionsQuery);
@@ -16,7 +16,7 @@ export function Connections() {
   if (connections.isPending) return <PageSkeleton />;
   if (connections.error) return <ErrorState error={connections.error as ApiError} />;
   return (
-    <div className="space-y-6">
+    <div className={`space-y-6 [overflow-wrap:anywhere] ${phoneControls}`}>
       <h1 className="text-lg font-semibold">Connections</h1>
       {import.meta.env.VITE_ENABLE_SAMPLE_IMPORT === "true" && <SampleConnectionForm />}
       {connections.data.length === 0 ? (
