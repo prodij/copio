@@ -10,6 +10,7 @@ import { ConnectionStateBadge } from "@/components/sync/badges";
 import { ConnectionActions } from "@/components/sync/ConnectionActions";
 import { DatasetHealthTable } from "@/components/sync/DatasetHealthTable";
 import { ImportFileForm } from "@/components/sync/ImportFileForm";
+import { phoneControls } from "@/components/sync/stack";
 import { RunsTable } from "@/components/sync/RunsTable";
 import { ActionNotice, useSyncAction } from "@/components/sync/useSyncAction";
 
@@ -33,11 +34,11 @@ export function ConnectionDetail() {
   }
   const { connection, datasets } = health.data;
   return (
-    <div className="space-y-6">
+    <div className={`space-y-6 [overflow-wrap:anywhere] ${phoneControls}`}>
       <header className="space-y-2">
         <Link to="/connections" className="text-xs text-muted-foreground hover:underline">← Connections</Link>
         <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-lg font-semibold">{connection.display_name}</h1>
+          <h1 className="min-w-0 text-lg font-semibold">{connection.display_name}</h1>
           <ConnectionStateBadge state={connection.state} />
         </div>
         <p className="text-xs text-muted-foreground">
