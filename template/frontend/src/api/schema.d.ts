@@ -1732,8 +1732,10 @@ export interface operations {
                 status?: string | null;
                 kind?: string | null;
                 trigger?: string | null;
-                /** @description Only runs created before this time (paging) */
+                /** @description Only runs created before this time. With before_id, include later IDs at this exact timestamp. */
                 before?: string | null;
+                /** @description Last row ID for stable paging; requires timezone-aware before from that row's created_at. Pass both values unchanged and keep the same filters. Order is created_at descending, ID ascending. */
+                before_id?: string | null;
                 limit?: number;
             };
             header?: {

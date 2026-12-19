@@ -1,9 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
 import type { ApiError } from "@/api/errors";
 import { ErrorState } from "@/components/ErrorState";
 import { PageSkeleton } from "@/components/PageSkeleton";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { connectionHealthQuery, runsQuery } from "@/components/sync/api";
 import { ConnectionStateBadge } from "@/components/sync/badges";
@@ -20,8 +21,9 @@ export function ConnectionDetail() {
   const { connectionId = "" } = useParams();
   const [status, setStatus] = useState("");
   const health = useQuery(connectionHealthQuery(connectionId));
-  const runs = useQuery(runsQuery(connectionId, status ? { status } : {}));
+  const runs = useInfiniteQuery(runsQuery(connectionId, status ? { status } : {}));
   const action = useSyncAction();
+  const runRows = runs.data?.pages.flat();
 
   if (health.isPending) return <PageSkeleton />;
   if (health.error) {
@@ -77,9 +79,38 @@ export function ConnectionDetail() {
           </label>
         </div>
         <ActionNotice notice={action.notice} scope={["retry", "resume", "replay"]} />
-        {runs.isPending ? <Skeleton className="h-24 w-full" />
-          : runs.error ? <ErrorState error={runs.error as ApiError} />
-            : <RunsTable runs={runs.data} connection={connection} action={action} />}
+        {runs.isPending ? <Skeleton className="h-24 w-full" /> : (
+          <>
+            {runRows && <RunsTable runs={runRows} connection={connection} action={action} />}
+            {runs.error && (
+              <div className="space-y-2">
+                <p className="text-sm text-muted-foreground">
+                  {runs.isFetchNextPageError ? "Couldn't load older runs. Loaded runs are still shown."
+                    : runs.data ? "Couldn't refresh runs. Showing the last loaded results." : "Couldn't load runs."}
+                </p>
+                <ErrorState error={runs.error as ApiError} />
+                {!runs.isFetchNextPageError && (
+                  <Button size="sm" variant="outline" disabled={runs.isFetching} onClick={() => void runs.refetch()}>
+                    Retry loading runs
+                  </Button>
+                )}
+              </div>
+            )}
+            {runs.data && (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-muted-foreground" aria-live="polite">
+                  {runRows?.length} {runRows?.length === 1 ? "run" : "runs"} loaded{!runs.hasNextPage && !runs.error ? " · No older runs." : ""}
+                </p>
+                {runs.hasNextPage && (
+                  <Button size="sm" variant="outline" disabled={runs.isFetching}
+                    onClick={() => void runs.fetchNextPage({ cancelRefetch: false })}>
+                    {runs.isFetchingNextPage ? "Loading older runs…" : runs.isFetchNextPageError ? "Retry older runs" : "Load older runs"}
+                  </Button>
+                )}
+              </div>
+            )}
+          </>
+        )}
       </section>
     </div>
   );

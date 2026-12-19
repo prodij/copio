@@ -11,7 +11,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, field_serializer
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -134,9 +134,21 @@ def list_runs(
     run_status: Annotated[str | None, Query(alias="status")] = None,
     kind: str | None = None,
     trigger: str | None = None,
-    before: Annotated[datetime | None, Query(description="Only runs created before this time (paging)")] = None,
+    before: Annotated[datetime | None, Query(description=(
+        "Only runs created before this time. With before_id, include later IDs at this exact timestamp."
+    ))] = None,
+    before_id: Annotated[uuid.UUID | None, Query(description=(
+        "Last row ID for stable paging; requires timezone-aware before from that row's created_at. "
+        "Pass both values unchanged and keep the same filters. Order is created_at descending, ID ascending."
+    ))] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[RunOut]:
+    if before_id is not None:
+        if before is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "before_id requires before")
+        if before.tzinfo is None or before.utcoffset() is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                "before must include a timezone when before_id is supplied")
     q = select(SyncRun).where(SyncRun.workspace_id == current.workspace.id)
     if connection_id is not None:
         q = q.where(SyncRun.connection_id == connection_id)
@@ -149,7 +161,11 @@ def list_runs(
     if trigger is not None:
         q = q.where(SyncRun.trigger == trigger)
     if before is not None:
-        q = q.where(SyncRun.created_at < before)
+        if before_id is None:
+            q = q.where(SyncRun.created_at < before)  # Preserve legacy timestamp-only callers.
+        else:
+            q = q.where(or_(SyncRun.created_at < before,
+                            and_(SyncRun.created_at == before, SyncRun.id > before_id)))
     runs = session.scalars(q.order_by(SyncRun.created_at.desc(), SyncRun.id).limit(limit)).all()
     return [_out(r) for r in runs]
 

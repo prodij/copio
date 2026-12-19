@@ -78,6 +78,115 @@ def test_list_filters_and_scopes_to_the_workspace(client: TestClient, db_session
     assert ids(before=other.created_at.isoformat(), limit="1") == [str(ok.id)]
 
 
+def test_list_cursor_pages_equal_timestamps_without_gaps(
+        client: TestClient, db_session: Session, owner_workspace: str, owner_headers: dict[str, str]) -> None:
+    conn = make_conn(db_session, owner_workspace)
+    boundary = datetime(2026, 12, 19, 12, 0, 0, 123456, tzinfo=UTC)
+    # Insert out of ID order, crossing the default 50-row boundary inside the shared timestamp.
+    same = [make_run(db_session, conn, created=boundary, id=uuid.UUID(int=i)) for i in range(55, 0, -1)]
+    newer = make_run(db_session, conn, created=boundary + timedelta(microseconds=1))
+    older = make_run(db_session, conn, created=boundary - timedelta(microseconds=1))
+    expected = [str(newer.id), *[str(r.id) for r in reversed(same)], str(older.id)]
+    collected: list[str] = []
+    params: dict[str, str] = {}
+    sizes = []
+    for _ in range(3):
+        response = client.get("/sync/runs", params=params, headers=owner_headers)
+        assert response.status_code == 200, response.text
+        rows = response.json()
+        sizes.append(len(rows))
+        collected.extend(row["id"] for row in rows)
+        if rows:
+            params = {"before": rows[-1]["created_at"], "before_id": rows[-1]["id"]}
+    assert sizes == [50, 7, 0]
+    assert collected == expected
+    assert len(set(collected)) == 57
+
+
+def test_list_cursor_preserves_every_filter_and_workspace_scope(
+        client: TestClient, db_session: Session, owner_workspace: str,
+        owner_headers: dict[str, str], other_ws: Workspace) -> None:
+    conn = make_conn(db_session, owner_workspace)
+    another = make_conn(db_session, owner_workspace)
+    peer = make_conn(db_session, other_ws.id)
+    boundary = datetime(2026, 12, 19, 12, tzinfo=UTC)
+    shared = {"dataset": "orders", "status": "failed", "kind": "report", "trigger": "manual"}
+    kept = [make_run(db_session, conn, created=boundary, id=uuid.UUID(int=i), **shared) for i in (10, 20, 30)]
+    make_run(db_session, conn, created=boundary, id=uuid.UUID(int=11), **(shared | {"dataset": "refunds"}))
+    make_run(db_session, conn, created=boundary, id=uuid.UUID(int=12), **(shared | {"status": "succeeded"}))
+    make_run(db_session, conn, created=boundary, id=uuid.UUID(int=13), **(shared | {"kind": "incremental"}))
+    make_run(db_session, conn, created=boundary, id=uuid.UUID(int=14), **(shared | {"trigger": "schedule"}))
+    make_run(db_session, another, created=boundary, id=uuid.UUID(int=15), **shared)
+    foreign = make_run(db_session, peer, created=boundary, id=uuid.UUID(int=16), **shared)
+    foreign_older = make_run(db_session, peer, created=boundary - timedelta(seconds=1), **shared)
+    older = make_run(db_session, conn, created=boundary - timedelta(seconds=1), **shared)
+    params = {"connection_id": str(conn.id), "limit": "1", **shared}
+    collected = []
+    for _ in range(5):
+        response = client.get("/sync/runs", params=params, headers=owner_headers)
+        assert response.status_code == 200, response.text
+        rows = response.json()
+        collected.extend(row["id"] for row in rows)
+        if rows:
+            params |= {"before": rows[-1]["created_at"], "before_id": rows[-1]["id"]}
+    assert collected == [*[str(r.id) for r in kept], str(older.id)]
+
+    # A cursor is an ordering boundary, not permission to read its run's workspace.
+    scoped = client.get("/sync/runs", params={"before": boundary.isoformat(), "before_id": str(foreign.id)},
+                        headers=owner_headers)
+    assert scoped.status_code == 200, scoped.text
+    assert {r["id"] for r in scoped.json()} == {str(kept[1].id), str(kept[2].id), str(older.id)}
+    assert str(foreign_older.id) not in {r["id"] for r in scoped.json()}
+    denied = client.get("/sync/runs", params={"connection_id": str(peer.id), "before": boundary.isoformat(),
+                                            "before_id": str(foreign.id)}, headers=owner_headers)
+    assert denied.status_code == 200 and denied.json() == []
+
+
+def test_list_cursor_does_not_require_boundary_row_to_remain_present(
+        client: TestClient, db_session: Session, owner_workspace: str, owner_headers: dict[str, str]) -> None:
+    conn = make_conn(db_session, owner_workspace)
+    boundary = datetime(2026, 12, 19, 12, tzinfo=UTC)
+    first = make_run(db_session, conn, created=boundary, id=uuid.UUID(int=10))
+    second = make_run(db_session, conn, created=boundary, id=uuid.UUID(int=20))
+    params = {"before": boundary.isoformat(), "before_id": str(first.id)}
+    db_session.delete(first)
+    db_session.flush()
+    response = client.get("/sync/runs", params=params, headers=owner_headers)
+    assert response.status_code == 200, response.text
+    assert [r["id"] for r in response.json()] == [str(second.id)]
+
+
+def test_list_cursor_uses_timestamp_precision_and_offset_and_keeps_legacy_before(
+        client: TestClient, db_session: Session, owner_workspace: str, owner_headers: dict[str, str]) -> None:
+    conn = make_conn(db_session, owner_workspace)
+    boundary = datetime(2026, 12, 19, 12, 0, 0, 123456, tzinfo=UTC)
+    make_run(db_session, conn, created=boundary + timedelta(microseconds=1), id=uuid.UUID(int=1))
+    first = make_run(db_session, conn, created=boundary, id=uuid.UUID(int=2))
+    second = make_run(db_session, conn, created=boundary, id=uuid.UUID(int=3))
+    older = make_run(db_session, conn, created=boundary - timedelta(microseconds=1), id=uuid.UUID(int=4))
+    # Equivalent non-UTC offset, preserving all six fractional digits from the response.
+    before = "2026-12-19T17:30:00.123456+05:30"
+    response = client.get("/sync/runs", params={"before": before, "before_id": str(first.id)}, headers=owner_headers)
+    assert response.status_code == 200, response.text
+    assert [r["id"] for r in response.json()] == [str(second.id), str(older.id)]
+    legacy = client.get("/sync/runs", params={"before": before}, headers=owner_headers)
+    assert legacy.status_code == 200, legacy.text
+    assert [r["id"] for r in legacy.json()] == [str(older.id)]
+
+
+@pytest.mark.parametrize("params", [
+    {"before_id": str(uuid.UUID(int=1))},
+    {"before_id": "not-a-uuid", "before": "2026-12-19T12:00:00Z"},
+    {"before_id": str(uuid.UUID(int=1)), "before": "not-a-timestamp"},
+    {"before_id": str(uuid.UUID(int=1)), "before": "2026-12-19T12:00:00"},
+    {"before_id": str(uuid.UUID(int=1)), "before": "2026-12-19T12:00:00Z", "limit": "0"},
+    {"before_id": str(uuid.UUID(int=1)), "before": "2026-12-19T12:00:00Z", "limit": "201"},
+])
+def test_list_rejects_invalid_cursor_or_limit(client: TestClient, owner_headers: dict[str, str],
+                                              params: dict[str, str]) -> None:
+    response = client.get("/sync/runs", params=params, headers=owner_headers)
+    assert response.status_code == 422, response.text
+
 def test_detail_shows_counts_request_ref_and_a_sanitized_error(
         client: TestClient, db_session: Session, owner_workspace: str, owner_headers: dict[str, str]) -> None:
     conn = make_conn(db_session, owner_workspace)
