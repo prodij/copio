@@ -3105,7 +3105,7 @@
             }
           },
           {
-            "description": "Only runs created before this time (paging)",
+            "description": "Only runs created before this time. With before_id, include later IDs at this exact timestamp.",
             "in": "query",
             "name": "before",
             "required": false,
@@ -3119,8 +3119,27 @@
                   "type": "null"
                 }
               ],
-              "description": "Only runs created before this time (paging)",
+              "description": "Only runs created before this time. With before_id, include later IDs at this exact timestamp.",
               "title": "Before"
+            }
+          },
+          {
+            "description": "Last row ID for stable paging; requires timezone-aware before from that row's created_at. Pass both values unchanged and keep the same filters. Order is created_at descending, ID ascending.",
+            "in": "query",
+            "name": "before_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Last row ID for stable paging; requires timezone-aware before from that row's created_at. Pass both values unchanged and keep the same filters. Order is created_at descending, ID ascending.",
+              "title": "Before Id"
             }
           },
           {

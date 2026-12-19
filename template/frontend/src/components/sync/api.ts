@@ -1,4 +1,4 @@
-import { queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import { ApiError, toApiError } from "@/api/errors";
 import type { components } from "@/api/schema";
@@ -65,11 +65,26 @@ export const connectionHealthQuery = (connectionId: string) =>
 
 export type RunFilters = { status?: string; dataset?: string };
 
+const RUN_PAGE_SIZE = 50;
+type RunCursor = { before: string; before_id: string };
+
 export const runsQuery = (connectionId: string, filters: RunFilters) =>
-  queryOptions({
-    queryKey: ["sync", "runs", connectionId, filters],
-    queryFn: () =>
-      unwrap(api.GET("/sync/runs", { params: { query: { connection_id: connectionId, limit: 50, ...filters } } })),
+  infiniteQueryOptions({
+    queryKey: ["sync", "runs", "pages", connectionId, filters],
+    initialPageParam: undefined as RunCursor | undefined,
+    queryFn: ({ pageParam, signal }) =>
+      unwrap(api.GET("/sync/runs", {
+        params: { query: { connection_id: connectionId, limit: RUN_PAGE_SIZE, ...filters, ...pageParam } },
+        signal,
+      })),
+    getNextPageParam: (lastPage): RunCursor | undefined => {
+      if (lastPage.length < RUN_PAGE_SIZE) return undefined;
+      const last = lastPage[lastPage.length - 1];
+      // Preserve the API's timestamp precision. A Date round-trip loses microseconds.
+      return { before: last.created_at, before_id: last.id };
+    },
+    // Infinite queries refresh from the first page, deriving later cursors from refreshed rows
+    // instead of reusing boundaries saved before a new run or status change.
     retry,
     refetchInterval,
   });
