@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import type { ApiError } from "@/api/errors";
 import { ErrorState } from "@/components/ErrorState";
@@ -20,10 +20,26 @@ const STATUSES = ["failed", "waiting", "queued", "running", "succeeded", "cancel
 export function ConnectionDetail() {
   const { connectionId = "" } = useParams();
   const [status, setStatus] = useState("");
+  const [datasetSelection, setDatasetSelection] = useState({ connectionId, dataset: "" });
+  const runsHeading = useRef<HTMLHeadingElement>(null);
+  // Reset before committing a new connection's screen. Never query that connection with the
+  // prior connection's dataset, even for the render that detects the navigation.
+  const dataset = datasetSelection.connectionId === connectionId ? datasetSelection.dataset : "";
+  if (datasetSelection.connectionId !== connectionId) {
+    setDatasetSelection({ connectionId, dataset: "" });
+  }
   const health = useQuery(connectionHealthQuery(connectionId));
-  const runs = useInfiniteQuery(runsQuery(connectionId, status ? { status } : {}));
+  const runs = useInfiniteQuery(runsQuery(connectionId, {
+    ...(status ? { status } : {}), ...(dataset ? { dataset } : {}),
+  }));
   const action = useSyncAction();
   const runRows = runs.data?.pages.flat();
+  const selectDataset = (dataset: string) => setDatasetSelection({ connectionId, dataset });
+  const viewRuns = (dataset: string) => {
+    selectDataset(dataset);
+    runsHeading.current?.focus({ preventScroll: true });
+    runsHeading.current?.scrollIntoView({ block: "start" });
+  };
 
   if (health.isPending) return <PageSkeleton />;
   if (health.error) {
@@ -35,6 +51,9 @@ export function ConnectionDetail() {
     );
   }
   const { connection, datasets } = health.data;
+  // A health refresh can remove a dataset from its inventory. Keep an active filter visible
+  // until the operator clears it, rather than showing "All datasets" while still filtering.
+  const datasetNames = [...new Set([...datasets.map((d) => d.dataset), ...(dataset ? [dataset] : [])])].sort();
   return (
     <div className={`space-y-6 [overflow-wrap:anywhere] ${phoneControls}`}>
       <header className="space-y-2">
@@ -55,7 +74,7 @@ export function ConnectionDetail() {
         <h2 id="datasets" className="font-medium">Datasets</h2>
         <p className="text-xs text-muted-foreground">Freshness comes from what has been published completely, not from the latest run.</p>
         <ActionNotice notice={action.notice} scope={["refresh"]} />
-        <DatasetHealthTable connection={connection} datasets={datasets} action={action} />
+        <DatasetHealthTable connection={connection} datasets={datasets} action={action} onViewRuns={viewRuns} />
       </section>
 
       {connection.state !== "disconnected" && (
@@ -67,16 +86,26 @@ export function ConnectionDetail() {
       )}
 
       <section id="runs" aria-labelledby="runs-title" className="space-y-2">
-        <div className="flex items-center justify-between gap-3">
-          <h2 id="runs-title" className="font-medium">Runs</h2>
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
-            Status
-            <select value={status} onChange={(e) => setStatus(e.target.value)}
-              className="h-7 rounded-md border border-input bg-background px-2 text-xs text-foreground">
-              <option value="">All</option>
-              {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
-          </label>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <h2 id="runs-title" ref={runsHeading} tabIndex={-1} className="scroll-mt-4 font-medium">Runs</h2>
+          <div className="grid min-w-0 gap-2 sm:flex sm:items-center sm:justify-end">
+            <label className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+              <span className="shrink-0">Dataset</span>
+              <select value={dataset} onChange={(e) => selectDataset(e.target.value)} title={dataset || "All datasets"}
+                className="h-7 w-full min-w-0 max-w-full truncate rounded-md border border-input bg-background px-2 text-xs text-foreground sm:w-48">
+                <option value="">All datasets</option>
+                {datasetNames.map((name) => <option key={name} value={name}>{name}</option>)}
+              </select>
+            </label>
+            <label className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+              <span className="shrink-0">Status</span>
+              <select value={status} onChange={(e) => setStatus(e.target.value)}
+                className="h-7 w-full min-w-0 rounded-md border border-input bg-background px-2 text-xs text-foreground sm:w-auto">
+                <option value="">All</option>
+                {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+            </label>
+          </div>
         </div>
         <ActionNotice notice={action.notice} scope={["retry", "resume", "replay"]} />
         {runs.isPending ? <Skeleton className="h-24 w-full" /> : (

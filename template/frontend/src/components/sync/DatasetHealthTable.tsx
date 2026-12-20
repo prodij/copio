@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { type ConnectionSummary, type DatasetHealth, refreshDataset } from "./api";
 import { FreshnessBadge, RunStatusBadge } from "./badges";
 import { stack } from "./stack";
@@ -27,10 +28,11 @@ function problems(d: DatasetHealth): string[] {
   return out;
 }
 
-export function DatasetHealthTable({ connection, datasets, action }: {
+export function DatasetHealthTable({ connection, datasets, action, onViewRuns }: {
   connection: ConnectionSummary;
   datasets: DatasetHealth[];
   action: ReturnType<typeof useSyncAction>;
+  onViewRuns: (dataset: string) => void;
 }) {
   if (!datasets.length) {
     return (
@@ -81,15 +83,21 @@ export function DatasetHealthTable({ connection, datasets, action }: {
                   ) : <span className="text-muted-foreground">—</span>}
                 </td>
                 <td className={`py-2 text-right ${stack.cell} ${stack.wide} max-sm:text-left`}>
-                  {connection.file_only ? <span className="text-xs text-muted-foreground">From files</span> : <ConfirmAction
-                    label="Refresh now"
-                    question={`Sync ${d.dataset} now?`}
-                    disabled={!!blocked || !!d.active_run_id}
-                    disabledReason={blocked ?? "A run is already queued or running"}
-                    pending={action.pendingKey === key}
-                    onConfirm={() => action.act(key, () => refreshDataset(connection.id, d.dataset),
-                      `Refresh of ${d.dataset} queued. It starts when a worker picks it up.`)}
-                  />}
+                  <div className="flex flex-wrap items-center justify-end gap-2 max-sm:justify-start">
+                    <Button size="sm" variant="outline" aria-label={`View runs for ${d.dataset}`}
+                      onClick={() => onViewRuns(d.dataset)}>
+                      View runs
+                    </Button>
+                    {connection.file_only ? <span className="text-xs text-muted-foreground">From files</span> : <ConfirmAction
+                      label="Refresh now"
+                      question={`Sync ${d.dataset} now?`}
+                      disabled={!!blocked || !!d.active_run_id}
+                      disabledReason={blocked ?? "A run is already queued or running"}
+                      pending={action.pendingKey === key}
+                      onConfirm={() => action.act(key, () => refreshDataset(connection.id, d.dataset),
+                        `Refresh of ${d.dataset} queued. It starts when a worker picks it up.`)}
+                    />}
+                  </div>
                 </td>
               </tr>
             );
