@@ -9,6 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { connectionHealthQuery, runsQuery } from "@/components/sync/api";
 import { ConnectionStateBadge } from "@/components/sync/badges";
 import { ConnectionActions } from "@/components/sync/ConnectionActions";
+import { ConnectionSchedules } from "@/components/sync/ConnectionSchedules";
 import { DatasetHealthTable } from "@/components/sync/DatasetHealthTable";
 import { ImportFileForm } from "@/components/sync/ImportFileForm";
 import { phoneControls } from "@/components/sync/stack";
@@ -76,6 +77,8 @@ export function ConnectionDetail() {
         <ActionNotice notice={action.notice} scope={["refresh"]} />
         <DatasetHealthTable connection={connection} datasets={datasets} action={action} onViewRuns={viewRuns} />
       </section>
+
+      <ConnectionSchedules connection={connection} datasets={datasets} />
 
       {connection.state !== "disconnected" && (
         <section aria-labelledby="import" className="space-y-2">

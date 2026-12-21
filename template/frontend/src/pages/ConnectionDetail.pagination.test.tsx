@@ -40,6 +40,8 @@ function setup(initial: Run[]) {
         failed_runs_awaiting_action: 0, last_publish_at: null,
       }, datasets: [], checked_at: timestamp });
     }
+    const detail = url.pathname.match(/^\/connections\/(c[12])$/);
+    if (detail) return response({ id: detail[1], state: "disconnected", file_only: true, schedules: [] });
     if (url.pathname !== "/sync/runs") return response({ detail: "Unexpected fixture request" }, 400);
     state.requests.push(url);
     if (url.searchParams.has("before_id")) {

@@ -32,6 +32,7 @@ const run = (over: object) => ({
 });
 
 const health = (over: object = {}) => ({
+  "GET /connections/c1": { status: 200, body: { ...connection, ...over, schedules: [] } },
   "GET /sync/connections/c1/health": { status: 200, body: { connection: { ...connection, ...over }, datasets: [dataset], checked_at: minsAgo(0) } },
 });
 
@@ -48,7 +49,7 @@ const posts = (spy: ReturnType<typeof mockFetch>) =>
 it("shows a stale dataset as stale even though its last run succeeded", async () => {
   mockFetch({ ...health(), "GET /sync/runs": { status: 200, body: [] } });
   renderPage();
-  const row = (await screen.findByText("orders", { selector: "td" })).closest("tr")!;
+  const row = (await within(await screen.findByRole("region", { name: "Datasets" })).findByText("orders", { selector: "td" })).closest("tr")!;
   expect(within(row).getByText("Stale")).toBeInTheDocument();
   expect(within(row).getByText("Succeeded")).toBeInTheDocument();
   expect(row).toHaveTextContent("3h behind");
@@ -69,7 +70,7 @@ it("asks before a refresh, then queues it", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Refresh now" }));
   expect(screen.getByText("Sync orders now?")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
-  expect(await screen.findByRole("status")).toHaveTextContent("Refresh of orders queued");
+  expect(await screen.findByText("Refresh of orders queued", { selector: '[role="status"]', exact: false })).toBeInTheDocument();
   expect(posts(spy)).toEqual(["/sync/connections/c1/datasets/orders/refresh"]);
 });
 
@@ -102,7 +103,7 @@ it("resumes a waiting run", async () => {
   renderPage();
   fireEvent.click(await screen.findByRole("button", { name: "Resume now" }));
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
-  expect(await screen.findByRole("status")).toHaveTextContent("Run put back in the queue.");
+  expect(await screen.findByText("Run put back in the queue.", { selector: '[role="status"]', exact: false })).toBeInTheDocument();
   expect(posts(spy)).toEqual(["/sync/runs/r-wait/resume"]);
 });
 
@@ -121,7 +122,7 @@ it("replays a finished run and shows run details", async () => {
 
   fireEvent.click(screen.getByRole("button", { name: "Replay" }));
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
-  expect(await screen.findByRole("status")).toHaveTextContent("Replay queued");
+  expect(await screen.findByText("Replay queued", { selector: '[role="status"]', exact: false })).toBeInTheDocument();
   expect(posts(spy)).toEqual(["/sync/runs/r-ok/replay"]);
 });
 
@@ -157,7 +158,7 @@ it("pauses a healthy connection after confirming, and offers no resume or reconn
   expect(within(controls).queryByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
   fireEvent.click(within(controls).getByRole("button", { name: "Pause syncing" }));
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
-  expect(await screen.findByRole("status")).toHaveTextContent("Syncing paused.");
+  expect(await screen.findByText("Syncing paused.", { selector: '[role="status"]', exact: false })).toBeInTheDocument();
   expect(posts(spy)).toEqual(["/connections/c1/pause"]);
 });
 
@@ -171,7 +172,7 @@ it("resumes a paused connection", async () => {
   expect(within(controls).queryByRole("button", { name: "Pause syncing" })).not.toBeInTheDocument();
   fireEvent.click(within(controls).getByRole("button", { name: "Resume syncing" }));
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
-  expect(await screen.findByRole("status")).toHaveTextContent("Syncing resumed.");
+  expect(await screen.findByText("Syncing resumed.", { selector: '[role="status"]', exact: false })).toBeInTheDocument();
   expect(posts(spy)).toEqual(["/connections/c1/resume"]);
 });
 
@@ -186,7 +187,7 @@ it("reconnects with a new token sent in the body, never shown on the page", asyn
   expect(field).toHaveAttribute("type", "password");
   fireEvent.change(field, { target: { value: "new-token-123" } });
   fireEvent.submit(field.closest("form")!);
-  expect(await screen.findByRole("status")).toHaveTextContent("Reconnected.");
+  expect(await screen.findByText("Reconnected.", { selector: '[role="status"]', exact: false })).toBeInTheDocument();
   expect(posts(spy)).toEqual(["/connections/c1/reconnect"]);
   const sent = spy.mock.calls.map(([input]) => input as Request).find((r) => r.method === "POST")!;
   expect(await sent.clone().json()).toEqual({ credentials: { access_token: "new-token-123" } });
@@ -202,7 +203,7 @@ it("disconnects after confirming, and a disconnected connection can only reconne
   fireEvent.click(await screen.findByRole("button", { name: "Disconnect" }));
   expect(screen.getByRole("group", { name: /stored credential is destroyed/ })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
-  expect(await screen.findByRole("status")).toHaveTextContent("Disconnected.");
+  expect(await screen.findByText("Disconnected.", { selector: '[role="status"]', exact: false })).toBeInTheDocument();
   expect(posts(spy)).toEqual(["/connections/c1/disconnect"]);
 });
 
@@ -236,7 +237,7 @@ it("uploads a report file with the days it covers and never its name", async () 
   fireEvent.change(form.querySelector('input[name="file"]')!, { target: { files: [file] } });
   fireEvent.click(within(form).getByRole("button", { name: "Import file" }));
 
-  expect(await screen.findByRole("status")).toHaveTextContent("File queued for import into orders");
+  expect(await screen.findByText("File queued for import into orders", { selector: '[role="status"]', exact: false })).toBeInTheDocument();
   const req = spy.mock.calls.map(([input]) => input as Request).find((r) => r.method === "POST")!;
   const url = new URL(req.url);
   expect(url.pathname).toBe(importPath);
@@ -282,7 +283,7 @@ it("refuses a file type it can't import before sending anything", async () => {
 it("a file-only connection has no Refresh now", async () => {
   mockFetch({ ...health({ file_only: true, provider: "synthetic_file" }), "GET /sync/runs": { status: 200, body: [] } });
   renderPage();
-  const row = (await screen.findByText("orders", { selector: "td" })).closest("tr")!;
+  const row = (await within(await screen.findByRole("region", { name: "Datasets" })).findByText("orders", { selector: "td" })).closest("tr")!;
   expect(within(row).queryByRole("button", { name: "Refresh now" })).not.toBeInTheDocument();
   expect(within(row).getByText("From files")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Import a report file" })).toBeInTheDocument();
@@ -291,14 +292,14 @@ it("a file-only connection has no Refresh now", async () => {
 it("a disconnected file-only connection offers no Reconnect", async () => {
   mockFetch({ ...health({ file_only: true, provider: "synthetic_file", state: "disconnected" }), "GET /sync/runs": { status: 200, body: [] } });
   renderPage();
-  await screen.findByText("orders", { selector: "td" });
+  await within(await screen.findByRole("region", { name: "Datasets" })).findByText("orders", { selector: "td" });
   expect(screen.queryByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
 });
 
 it("a disconnected connection takes no imports", async () => {
   mockFetch({ ...health({ state: "disconnected" }), "GET /sync/runs": { status: 200, body: [] } });
   renderPage();
-  await screen.findByText("orders", { selector: "td" });
+  await within(await screen.findByRole("region", { name: "Datasets" })).findByText("orders", { selector: "td" });
   expect(screen.queryByRole("heading", { name: "Import a report file" })).not.toBeInTheDocument();
 });
 
@@ -313,7 +314,7 @@ it.each(["paused", "reconnect_needed"])("retries a staged import while %s", asyn
   expect(retry).toBeEnabled();
   fireEvent.click(retry);
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
-  expect(await screen.findByRole("status")).toHaveTextContent("Retry queued.");
+  expect(await screen.findByText("Retry queued.", { selector: '[role="status"]', exact: false })).toBeInTheDocument();
   expect(posts(spy)).toEqual(["/sync/runs/r-failed/retry"]);
 });
 

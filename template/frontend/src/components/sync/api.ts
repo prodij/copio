@@ -4,6 +4,7 @@ import { ApiError, toApiError } from "@/api/errors";
 import type { components } from "@/api/schema";
 
 export type ConnectionSummary = components["schemas"]["ConnectionSummary"];
+export type ConnectionSchedule = components["schemas"]["ScheduleOut"];
 export type ConnectionHealth = components["schemas"]["ConnectionHealth"];
 export type DatasetHealth = components["schemas"]["DatasetHealth"];
 export type OperatorHealth = components["schemas"]["OperatorHealth"];
@@ -59,6 +60,16 @@ export const connectionHealthQuery = (connectionId: string) =>
   queryOptions({
     queryKey: ["sync", "connections", connectionId, "health"],
     queryFn: () => unwrap(api.GET("/sync/connections/{connection_id}/health", { params: { path: { connection_id: connectionId } } })),
+    retry,
+    refetchInterval,
+  });
+
+export const connectionDetailQuery = (connectionId: string) =>
+  queryOptions({
+    queryKey: ["sync", "connections", connectionId, "detail"],
+    queryFn: ({ signal }) => unwrap(api.GET("/connections/{connection_id}", {
+      params: { path: { connection_id: connectionId } }, signal,
+    })),
     retry,
     refetchInterval,
   });

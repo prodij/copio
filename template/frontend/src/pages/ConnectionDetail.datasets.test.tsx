@@ -53,6 +53,8 @@ function setup(connectionState = "disconnected", fileOnly = true) {
       state: connectionState, state_reason: null, file_only: fileOnly, datasets: state.datasets.length,
       stale_datasets: state.datasets.length, failed_runs_awaiting_action: 0, last_publish_at: timestamp,
     }, datasets: state.datasets.map(fixtureDataset), checked_at: timestamp });
+    const detail = url.pathname.match(/^\/connections\/(c[12])$/);
+    if (detail) return response({ id: detail[1], state: connectionState, file_only: fileOnly, schedules: [] });
     if (url.pathname !== "/sync/runs") return response({ detail: "Unexpected synthetic route" }, 400);
     state.requests.push(url);
     if (state.failOlder && url.searchParams.has("before_id")) return response({ detail: "History temporarily unavailable" }, 429);
