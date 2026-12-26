@@ -3,6 +3,7 @@
 import logging
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -253,6 +254,87 @@ def test_bad_schedules_are_refused(api: TestClient, owner_headers: dict[str, str
     cid = create(api, owner_headers)["id"]
     assert api.put(f"/connections/{cid}/schedules/{dataset}", headers=owner_headers,
                    json=payload).status_code == 422
+
+
+@pytest.mark.parametrize("cron", [
+    "nonsense 0 * * *",
+    "60 * * * *",
+    "0 24 * * *",
+    "0 0 0 * *",
+    "0 0 * 13 *",
+    "0 0 * * 8",
+    "*/0 * * * *",
+    "0,,15 * * * *",
+    "0 0 30 2 *",
+    "0 0 31 4 *",
+    "H * * * *",  # the worker does not supply a hash_id
+])
+def test_non_executable_cron_is_rejected_without_schedule_or_audit(
+        api: TestClient, owner_headers: dict[str, str], db_session: Session, cron: str) -> None:
+    cid = create(api, owner_headers)["id"]
+    response = api.put(f"/connections/{cid}/schedules/orders", headers=owner_headers,
+                       json={"cron": cron})
+    assert response.status_code == 422, response.text
+    errors = response.json()["detail"]
+    assert errors and all(error["loc"] == ["body", "cron"] for error in errors)
+    assert all(set(error) == {"type", "loc", "msg"} for error in errors)
+    assert cron not in response.text  # parser exception messages can echo the submitted expression
+    assert api.get(f"/connections/{cid}", headers=owner_headers).json()["schedules"] == []
+    assert db_session.get(SyncSchedule, (uuid.UUID(cid), "orders")) is None
+    assert [event.action for event in events(db_session, cid)] == ["connection.create"]
+
+
+def test_invalid_cron_update_preserves_schedule_and_audit(
+        api: TestClient, owner_headers: dict[str, str], db_session: Session) -> None:
+    cid = create(api, owner_headers)["id"]
+    saved = api.put(f"/connections/{cid}/schedules/orders", headers=owner_headers,
+                    json={"cron": "30 9 * * *", "timezone": "America/Los_Angeles",
+                          "kind": "report", "jitter_s": 60, "lookback_s": 120})
+    assert saved.status_code == 200, saved.text
+    schedule = db_session.get(SyncSchedule, (uuid.UUID(cid), "orders"))
+    assert schedule is not None
+    # A rejected edit must not clear a due time already computed by the worker.
+    schedule.next_due_at = saved_due = datetime(2026, 12, 27, 17, 30, tzinfo=UTC)
+    db_session.flush()
+    before = api.get(f"/connections/{cid}", headers=owner_headers).json()
+    before_events = [(event.id, event.action, dict(event.detail)) for event in events(db_session, cid)]
+
+    response = api.put(f"/connections/{cid}/schedules/orders", headers=owner_headers,
+                       json={"cron": "0 0 30 2 *", "timezone": "Asia/Kathmandu", "paused": True,
+                             "kind": "backfill", "jitter_s": 300, "overlap": "queue_one"})
+    assert response.status_code == 422, response.text
+    assert api.get(f"/connections/{cid}", headers=owner_headers).json() == before
+    db_session.refresh(schedule)
+    assert schedule.next_due_at == saved_due
+    assert [(event.id, event.action, dict(event.detail)) for event in events(db_session, cid)] == before_events
+
+
+@pytest.mark.parametrize(("cron", "timezone"), [
+    ("30 9 * * *", "America/Los_Angeles"),
+    ("0 9 * * MON", "UTC"),
+    ("0,15,30,45 9-17 * * 1-5", "America/Argentina/Buenos_Aires"),
+    ("*/7 * * * *", "Asia/Kathmandu"),
+    ("0 0 * JAN MON", "UTC"),
+    ("0 0 29 2 *", "UTC"),
+    ("0 0 29 2 MON#5", "UTC"),  # valid slots can be 28 years apart
+    ("0 0 13 * MON", "UTC"),  # worker uses day-of-month OR weekday
+    ("0 0 L * *", "UTC"),
+    ("0 0 * * MON#2", "UTC"),
+])
+def test_supported_worker_cron_is_saved_with_its_timezone(
+        api: TestClient, owner_headers: dict[str, str], db_session: Session, cron: str,
+        timezone: str) -> None:
+    # The matching worker corpus in test_scheduler_sync.py checks actual plan/slot behavior.
+    cid = create(api, owner_headers)["id"]
+    response = api.put(f"/connections/{cid}/schedules/orders", headers=owner_headers,
+                       json={"cron": "  " + cron + "\t", "timezone": timezone})
+    assert response.status_code == 200, response.text
+    (schedule,) = response.json()["schedules"]
+    assert (schedule["cron"], schedule["timezone"]) == (cron, timezone)
+    assert schedule["next_due_at"] is None
+    stored = db_session.get(SyncSchedule, (uuid.UUID(cid), "orders"))
+    assert stored is not None and (stored.cron, stored.timezone) == (cron, timezone)
+    assert events(db_session, cid)[-1].detail["cron"] == cron
 
 
 def test_a_disconnected_connection_takes_no_schedule(api: TestClient, owner_headers: dict[str, str]) -> None:
