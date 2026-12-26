@@ -42,6 +42,33 @@ def test_cron_is_evaluated_in_the_schedules_timezone_across_dst() -> None:
     assert slot_at_or_before("0 9 * * *", "America/New_York", utc(2026, 12, 1, 13)) == utc(2026, 11, 30, 14)
 
 
+@pytest.mark.parametrize(("cron", "timezone", "after", "expected"), [
+    ("30 9 * * *", "America/Los_Angeles", utc(2026, 1, 1), utc(2026, 1, 1, 17, 30)),
+    ("0 9 * * MON", "UTC", utc(2026, 1, 1), utc(2026, 1, 5, 9)),
+    ("0,15,30,45 9-17 * * 1-5", "America/Argentina/Buenos_Aires",
+     utc(2026, 1, 1), utc(2026, 1, 1, 12)),
+    ("*/7 * * * *", "Asia/Kathmandu", utc(2026, 1, 1), utc(2026, 1, 1, 0, 4)),
+    ("0 0 * JAN MON", "UTC", utc(2026, 1, 1), utc(2026, 1, 5)),
+    ("0 0 29 2 *", "UTC", utc(2026, 1, 1), utc(2028, 2, 29)),
+    ("0 0 29 2 MON#5", "UTC", utc(2026, 1, 1), utc(2044, 2, 29)),
+    ("0 0 13 * MON", "UTC", utc(2026, 1, 1), utc(2026, 1, 5)),
+    ("0 0 13 * MON", "UTC", utc(2026, 1, 12, 12), utc(2026, 1, 13)),
+    ("0 0 L * *", "UTC", utc(2026, 1, 1), utc(2026, 1, 31)),
+    ("0 0 * * MON#2", "UTC", utc(2026, 1, 1), utc(2026, 1, 12)),
+])
+def test_api_supported_cron_corpus_produces_worker_slots_and_windows(
+        cron: str, timezone: str, after: datetime, expected: datetime) -> None:
+    # These schedules also round-trip through the schedule API in test_connections.py.
+    assert slot_after(cron, timezone, after) == expected
+    assert slot_at_or_before(cron, timezone, expected) == expected
+    result = plan(sched(cron, tz=timezone), expected)
+    assert result.window is not None
+    assert result.window.start < result.window.end == expected
+    assert result.next_due_at == slot_after(cron, timezone, expected)
+    assert result.next_due_at > expected
+    assert result.reason == "due"
+
+
 def test_a_due_slot_runs_the_window_since_the_previous_slot_with_lookback() -> None:
     p = plan(sched(lookback_s=600, next_due_at=utc(2026, 11, 25, 12)), utc(2026, 11, 25, 12, 0, 20))
     assert p.window == Window(utc(2026, 11, 25, 10, 50), utc(2026, 11, 25, 12))

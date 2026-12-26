@@ -17,6 +17,7 @@ from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
+from croniter import croniter
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -103,7 +104,19 @@ class ScheduleIn(BaseModel):
     def five_fields(cls, value: str) -> str:
         if len(value.split()) != 5:
             raise ValueError("cron must have five fields (minute hour day month weekday)")
-        return " ".join(value.split())
+        value = " ".join(value.split())
+        # Match the worker's parser, day/weekday semantics and bounded 50-year search. Parsing alone
+        # accepts impossible dates (for example February 30), so require slots in both directions.
+        # A fixed UTC anchor checks the calendar independently of today's date or a DST transition;
+        # the timezone is validated separately and the worker still evaluates slots in that zone.
+        anchor = datetime(2000, 1, 1, tzinfo=UTC)
+        try:
+            croniter(value, anchor).get_prev(datetime)
+            croniter(value, anchor).get_next(datetime)
+        except ValueError as exc:
+            # Parser errors can contain submitted input; keep the API's validation response redacted.
+            raise ValueError("cron must describe an executable five-field schedule") from exc
+        return value
 
     @field_validator("timezone")
     @classmethod

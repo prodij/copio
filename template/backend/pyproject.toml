@@ -12,6 +12,7 @@ dependencies = [
   "httpx>=0.28",
   "pyjwt[crypto]>=2.10",
   "pyyaml>=6.0",
+  "croniter>=6.1",  # same parser and locked version as jobs/sync/scheduler.py
   "cryptography>=46",
   "boto3>=1.35",  # KMS for connector credentials (app/connectors/vault.py)
 ]
@@ -33,7 +34,7 @@ strict = true
 plugins = ["pydantic.mypy"]
 files = ["app"]
 [[tool.mypy.overrides]]
-module = ["boto3", "botocore.*"]
+module = ["boto3", "botocore.*", "croniter"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
