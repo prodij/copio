@@ -43,7 +43,7 @@ export function ConnectionDetail() {
   };
 
   if (health.isPending) return <PageSkeleton />;
-  if (health.error) {
+  if (!health.data) {
     return (
       <div className="space-y-3">
         <ErrorState error={health.error as ApiError} />
@@ -71,6 +71,15 @@ export function ConnectionDetail() {
         <ActionNotice notice={action.notice} scope={["connection"]} />
       </header>
 
+      {health.error && <div className="space-y-2">
+        <p role="alert" className="text-sm text-muted-foreground">
+          Couldn't refresh connection data. Showing the last loaded connection and dataset health.
+        </p>
+        <Button size="sm" variant="outline" disabled={health.isFetching} onClick={() => void health.refetch()}>
+          Retry loading connection
+        </Button>
+      </div>}
+
       <section aria-labelledby="datasets" className="space-y-2">
         <h2 id="datasets" className="font-medium">Datasets</h2>
         <p className="text-xs text-muted-foreground">Freshness comes from what has been published completely, not from the latest run.</p>
@@ -78,7 +87,7 @@ export function ConnectionDetail() {
         <DatasetHealthTable connection={connection} datasets={datasets} action={action} onViewRuns={viewRuns} />
       </section>
 
-      <ConnectionSchedules connection={connection} datasets={datasets} />
+      <ConnectionSchedules key={connection.id} connection={connection} datasets={datasets} />
 
       {connection.state !== "disconnected" && (
         <section aria-labelledby="import" className="space-y-2">

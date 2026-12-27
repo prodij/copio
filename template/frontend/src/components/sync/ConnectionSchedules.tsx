@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { connectionDetailQuery, type ConnectionSchedule, type ConnectionSummary, type DatasetHealth } from "./api";
 import { stack } from "./stack";
+import { ScheduleEditor } from "./ScheduleEditor";
 
 /** Only describe a few unambiguous cron forms; always retain the exact expression. */
 function cadence(cron: string): string {
@@ -38,8 +40,9 @@ function nextDue(schedule: ConnectionSchedule): string | null {
   }
 }
 
-function ScheduleRow({ name, schedule, blocked, paused }: {
-  name: string; schedule?: ConnectionSchedule; blocked: boolean; paused: boolean;
+function ScheduleRow({ name, schedule, blocked, paused, canEdit, editing, onEdit }: {
+  name: string; schedule?: ConnectionSchedule; blocked: boolean; paused: boolean; canEdit: boolean;
+  editing: boolean; onEdit: (schedule: ConnectionSchedule, button: HTMLButtonElement) => void;
 }) {
   const due = schedule && !blocked && !paused ? nextDue(schedule) : null;
   return (
@@ -62,6 +65,12 @@ function ScheduleRow({ name, schedule, blocked, paused }: {
           <time dateTime={schedule.next_due_at!}>{due}</time>
         ) : "Next due unavailable"}
       </td>
+      <td data-label="Actions" className={`py-2 ${stack.cell} ${stack.wide}`}>
+        {schedule && canEdit && <Button size="sm" variant="outline" disabled={editing}
+          aria-label={`Edit schedule ${name}`} onClick={(event) => onEdit(schedule, event.currentTarget)}>
+          Edit schedule
+        </Button>}
+      </td>
     </tr>
   );
 }
@@ -69,6 +78,21 @@ function ScheduleRow({ name, schedule, blocked, paused }: {
 export function ConnectionSchedules({ connection, datasets }: {
   connection: ConnectionSummary; datasets: DatasetHealth[];
 }) {
+  const [editing, setEditing] = useState<ConnectionSchedule | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const editButton = useRef<HTMLButtonElement | null>(null);
+  const heading = useRef<HTMLHeadingElement | null>(null);
+  useEffect(() => {
+    if (!editing && editButton.current) {
+      if (editButton.current.isConnected) editButton.current.focus();
+      else heading.current?.focus();
+    }
+  }, [editing]);
+  const startEdit = (schedule: ConnectionSchedule, button: HTMLButtonElement) => {
+    editButton.current = button;
+    setSaved(null);
+    setEditing({ ...schedule });
+  };
   const details = useQuery(connectionDetailQuery(connection.id));
   const schedules = details.data?.schedules;
   // Health and detail poll independently. Either response can tell us scheduling is unavailable.
@@ -82,7 +106,7 @@ export function ConnectionSchedules({ connection, datasets }: {
 
   return (
     <section aria-labelledby="schedules-title" className="space-y-2">
-      <h2 id="schedules-title" className="font-medium">Schedules</h2>
+      <h2 id="schedules-title" ref={heading} tabIndex={-1} className="font-medium">Schedules</h2>
       {details.isPending && <p role="status" className="text-sm text-muted-foreground">Loading schedules…</p>}
       {details.error && (
         <div className="space-y-2">
@@ -117,17 +141,22 @@ export function ConnectionSchedules({ connection, datasets }: {
                     <th className="py-2 pr-3 font-medium">Cadence</th>
                     <th className="py-2 pr-3 font-medium">Timezone</th>
                     <th className="py-2 font-medium">Next due</th>
+                    <th className="py-2 font-medium">Actions</th>
                   </tr>
                 </thead>
                 <tbody className={stack.body}>
                   {names.map((name) => <ScheduleRow key={name} name={name} schedule={byDataset.get(name)}
-                    blocked={!!blockedState} paused={!!byDataset.get(name)?.paused || pausedDatasets.has(name)} />)}
+                    blocked={!!blockedState} paused={!!byDataset.get(name)?.paused || pausedDatasets.has(name)}
+                    canEdit={!importsUnavailable} editing={!!editing} onEdit={startEdit} />)}
                 </tbody>
               </table>
             </div>
           )}
         </>
       ))}
+      {editing && <ScheduleEditor key={`${connection.id}:${editing.dataset}`} connectionId={connection.id} schedule={editing}
+        onCancel={() => setEditing(null)} onSaved={() => { setSaved(editing.dataset); setEditing(null); }} />}
+      {saved && <p role="status" className="text-sm">Schedule saved for {saved}.</p>}
     </section>
   );
 }

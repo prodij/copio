@@ -5,6 +5,7 @@ import type { components } from "@/api/schema";
 
 export type ConnectionSummary = components["schemas"]["ConnectionSummary"];
 export type ConnectionSchedule = components["schemas"]["ScheduleOut"];
+export type ScheduleInput = components["schemas"]["ScheduleIn"];
 export type ConnectionHealth = components["schemas"]["ConnectionHealth"];
 export type DatasetHealth = components["schemas"]["DatasetHealth"];
 export type OperatorHealth = components["schemas"]["OperatorHealth"];
@@ -73,6 +74,18 @@ export const connectionDetailQuery = (connectionId: string) =>
     retry,
     refetchInterval,
   });
+
+// Each explicit edit reads the current settings; a cached response could reset settings the form
+// does not expose. This read and the following PUT are not an atomic compare-and-set operation.
+export const readScheduleConnection = (connectionId: string, signal: AbortSignal) =>
+  unwrap(api.GET("/connections/{connection_id}", {
+    params: { path: { connection_id: connectionId } }, signal, cache: "no-store",
+  }));
+
+export const saveSchedule = (connectionId: string, dataset: string, body: ScheduleInput, signal: AbortSignal) =>
+  unwrap(api.PUT("/connections/{connection_id}/schedules/{dataset}", {
+    params: { path: { connection_id: connectionId, dataset } }, body, signal,
+  }));
 
 export type RunFilters = { status?: string; dataset?: string };
 
